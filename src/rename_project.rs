@@ -7,6 +7,7 @@ use crate::history::{self, Store};
 use crate::project::{self, EXT, Project};
 use crate::settings::write_atomic;
 use crate::symbols::{PROJECT_SKIP, find_text};
+use crate::text_menu::text_field;
 use egui::{Key, RichText, ScrollArea, TextEdit, Ui};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -430,7 +431,7 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
     let mut enter = false;
     ui.add_enabled_ui(!w.busy, |ui| {
         let l = ui.label(tr!("import.new_name"));
-        let r = ui.add(TextEdit::singleline(&mut w.name).desired_width(f32::INFINITY)).labelled_by(l.id);
+        let r = text_field(ui, TextEdit::singleline(&mut w.name).desired_width(f32::INFINITY)).labelled_by(l.id);
         if std::mem::take(&mut w.focus) {
             r.request_focus();
         }

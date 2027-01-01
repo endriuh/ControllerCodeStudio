@@ -45,6 +45,7 @@ pub mod structure;
 pub mod style;
 pub mod symbols;
 pub mod terminal;
+mod text_menu;
 pub mod ui;
 
 /// The version of the program, also used by `scripts/build-appimage.sh`.

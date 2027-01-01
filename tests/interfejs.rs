@@ -3678,6 +3678,17 @@ fn context_menu_uses_selected_text() {
     h.run_steps(3);
     assert_eq!(h.state().docs[0].text, MAIN.replacen("static int", "", 1).replacen("led_set(1)", "led_get(1)", 1));
 
+    let text = h.state().docs[0].text.clone();
+    h.state_mut().docs[0].goto(led..led + 7);
+    h.run_steps(3);
+    click(&mut h, line(6) + egui::vec2(20.0, 0.0));
+    h.get_by_label_contains("Delete").click();
+    assert_eq!(copied(&mut h), None);
+    h.run_steps(3);
+    assert_eq!(h.state().docs[0].text, text.replacen("led_get", "", 1));
+    h.state_mut().docs[0].text = text;
+    h.run_steps(3);
+
     // Commands for a name are inactive where there is none: in an empty line, after the end of a line,
     // at a brace and at words built into the language.
     h.key_press(Key::Escape);
@@ -4385,6 +4396,19 @@ fn git_menus_work_for_files() {
     h.run_steps(15);
     shot(&mut h, "git-menu");
     assert!(h.query_by_label_contains("Commit File…").is_some());
+    for (host, items) in [
+        ("GitLab", &["Open on GitLab", "Merge Requests", "Create Merge Request…", "Issues"][..]),
+        ("Bitbucket", &["Open on Bitbucket", "Pull Requests", "Create Pull Request…"]),
+        ("Codeberg", &["Open on Codeberg", "Pull Requests", "Create Pull Request…", "Issues"]),
+    ] {
+        h.get_by_label_contains(host).hover();
+        h.run_steps(15);
+        for name in items {
+            assert!(h.query_by_label_contains(name).is_some(), "{host}: {name}");
+        }
+        assert_eq!(h.query_by_label_contains("Issues").is_some(), items.contains(&"Issues"), "{host}");
+    }
+    shot(&mut h, "git-hosts");
     h.key_press(Key::Escape);
     h.run_steps(3);
 
@@ -4447,6 +4471,130 @@ fn git_menus_work_for_files() {
         git_wait(&mut h, "file preview", 6, |h| h.query_by_label_contains("main/main.c").is_some() && h.state().tab == Tab::Git);
         h.state_mut().tab = Tab::Build;
     }
+}
+
+/// “Clear” stands in the tab row and empties the output and the lists shown in the “Git” tab.
+#[test]
+fn git_and_debug_tabs_are_cleared() {
+    use controller_code_studio::git_ui::Act;
+    use egui_kittest::kittest::NodeT;
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    let off = |h: &H| h.get_by_label("Clear").accesskit_node().is_disabled();
+    const EMPTY: &str = "The output of Git commands will appear here.";
+    for tab in [Tab::Debug, Tab::Git] {
+        h.state_mut().open_tab(tab);
+        h.run_steps(3);
+        assert!(off(&h));
+    }
+    assert!(h.query_by_label(EMPTY).is_some());
+    h.state_mut().git(Act::Fetch, &p);
+    wait(&mut h, "fetch", 10, |h| h.query_by_label(EMPTY).is_none() && h.query_by_label("Abort").is_none());
+    h.run_steps(3);
+    assert!(!off(&h));
+    shot(&mut h, "git-clear");
+    h.get_by_label("Clear").click();
+    h.run_steps(3);
+    assert!(off(&h) && h.query_by_label(EMPTY).is_some());
+
+    h.state_mut().git(Act::Log, &p);
+    git_wait(&mut h, "history", 6, |h| h.query_by_label(EMPTY).is_none() && !off(h));
+    h.get_by_label("Clear").click();
+    h.run_steps(3);
+    assert!(off(&h) && h.query_by_label(EMPTY).is_some());
+}
+
+/// The right-click menu of an ordinary text field, in a panel and in a window.
+#[test]
+fn text_fields_have_a_menu() {
+    use egui_kittest::kittest::NodeT;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().open_tab(Tab::Search);
+    h.state_mut().search.query = "żółw idf".into();
+    h.run_steps(3);
+    let field = h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.accesskit_node().value().as_deref() == Some("żółw idf")).unwrap().rect();
+    let at = field.left_center() + egui::vec2(12.0, 0.0);
+    let open = |h: &mut H| {
+        h.hover_at(at);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.run_steps(3);
+    };
+    let off = |h: &H, name: &str| h.get_by_label_contains(name).accesskit_node().is_disabled();
+    let copied = |h: &mut H| (0..4).find_map(|_| {
+        h.step();
+        h.output().platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+    });
+    let select = |h: &mut H| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(3);
+    };
+    // Nothing is selected: only pasting, at the clicked place.
+    open(&mut h);
+    assert!(off(&h, "Copy") && off(&h, "Cut") && off(&h, "Delete") && !off(&h, "Paste"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // Escape also took the focus away from the field.
+    h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.rect().center().distance(field.center()) < 10.0).unwrap().click();
+    h.run_steps(3);
+    select(&mut h);
+    open(&mut h);
+    shot(&mut h, "field-menu");
+    h.get_by_label_contains("Copy").click();
+    assert_eq!(copied(&mut h).as_deref(), Some("żółw idf"));
+    h.run_steps(3);
+    assert_eq!(h.state().search.query, "żółw idf");
+
+    // The selection stays after copying, and the pasted text replaces it.
+    open(&mut h);
+    h.get_by_label_contains("Paste").click();
+    assert!((0..4).any(|_| {
+        h.step();
+        h.output().viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste))
+    }));
+    h.event(egui::Event::Paste("zażółć".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().search.query, "zażółć");
+
+    select(&mut h);
+    open(&mut h);
+    h.get_by_label_contains("Cut").click();
+    assert_eq!(copied(&mut h).as_deref(), Some("zażółć"));
+    h.run_steps(3);
+    assert_eq!(h.state().search.query, "");
+
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(3);
+    select(&mut h);
+    open(&mut h);
+    h.get_by_label_contains("Delete").click();
+    assert_eq!(copied(&mut h), None);
+    h.run_steps(3);
+    assert_eq!(h.state().search.query, "");
+
+    // In a window Escape closes only the menu.
+    h.state_mut().git(controller_code_studio::git_ui::Act::Clone, &p);
+    h.run_steps(5);
+    let url = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "URL");
+    url.click_secondary();
+    h.run_steps(5);
+    assert!(!off(&h, "Paste"));
+    shot(&mut h, "field-menu-window");
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(h.query_by_label_contains("Paste").is_none() && h.state().dialog.is_some());
 }
 
 #[test]

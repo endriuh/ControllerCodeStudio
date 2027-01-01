@@ -12,6 +12,7 @@ use crate::new_item::{self, Kind};
 use crate::project::{self, Project, Source};
 use crate::settings::Settings;
 use crate::settings_pages::{self as pages, Capture};
+use crate::text_menu::text_field;
 use egui::{Button, ComboBox, Grid, Key, Modal, Panel, RichText, ScrollArea, TextEdit, Ui};
 use std::path::{Path, PathBuf};
 
@@ -412,11 +413,11 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     let idf_path = valid_idf(app, &mut n.idf, n.family);
     Grid::new("new-project").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         let l = ui.label(tr!("common.name"));
-        ui.add(TextEdit::singleline(&mut n.name).desired_width(320.0)).labelled_by(l.id);
+        text_field(ui, TextEdit::singleline(&mut n.name).desired_width(320.0)).labelled_by(l.id);
         ui.end_row();
         let l = ui.label(tr!("common.folder"));
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut n.parent).desired_width(320.0)).labelled_by(l.id);
+            text_field(ui, TextEdit::singleline(&mut n.parent).desired_width(320.0)).labelled_by(l.id);
             if ui.button(tr!("common.choose")).clicked() {
                 app.pick(Pick::ProjectParent, Path::new(&n.parent));
             }
@@ -452,7 +453,7 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     });
     if let Source::Example(selected) = &mut n.source {
         ui.add_space(6.0);
-        ui.add(TextEdit::singleline(&mut n.filter).hint_text(tr!("new_project.filter")).desired_width(f32::INFINITY));
+        text_field(ui, TextEdit::singleline(&mut n.filter).hint_text(tr!("new_project.filter")).desired_width(f32::INFINITY));
         match app.examples.get(&idf_path) {
             None => {
                 ui.spinner();
@@ -586,7 +587,7 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
         Grid::new("import").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
             let l = ui.label(tr!("import.from"));
             ui.horizontal(|ui| {
-                let r = ui.add(TextEdit::singleline(&mut n.from).desired_width(400.0)).labelled_by(l.id);
+                let r = text_field(ui, TextEdit::singleline(&mut n.from).desired_width(400.0)).labelled_by(l.id);
                 typing = r.has_focus();
                 if ui.button(tr!("import.browse")).clicked() {
                     let start = if n.from.is_empty() { n.parent.clone() } else { n.from.clone() };
@@ -595,11 +596,11 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
             });
             ui.end_row();
             let l = ui.label(tr!("import.new_name"));
-            ui.add(TextEdit::singleline(&mut n.name).desired_width(400.0)).labelled_by(l.id);
+            text_field(ui, TextEdit::singleline(&mut n.name).desired_width(400.0)).labelled_by(l.id);
             ui.end_row();
             let l = ui.label(tr!("common.folder"));
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut n.parent).desired_width(400.0)).labelled_by(l.id);
+                text_field(ui, TextEdit::singleline(&mut n.parent).desired_width(400.0)).labelled_by(l.id);
                 if ui.button(tr!("common.choose")).clicked() {
                     app.pick(Pick::ProjectParent, Path::new(&n.parent));
                 }
@@ -806,7 +807,7 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
                     });
                     ui.horizontal(|ui| {
                         let l = ui.label(tr!("common.folder"));
-                        ui.add(TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
+                        text_field(ui, TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
                         if ui.button(tr!("common.choose")).clicked() {
                             app.pick(Pick::InstallRoot, Path::new(&m.root));
                         }
@@ -857,7 +858,7 @@ fn esp8266_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let l = ui.label(tr!("common.folder"));
-        ui.add(TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
+        text_field(ui, TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
         if ui.button(tr!("common.choose")).clicked() {
             app.pick(Pick::InstallRoot, Path::new(&m.root));
         }
@@ -1057,7 +1058,7 @@ fn general_page(app: &mut App, ui: &mut Ui, s: &mut Settings) {
     let l = ui.label(tr!("settings.projects_dir"));
     ui.horizontal(|ui| {
         let mut dir = s.projects_dir.display().to_string();
-        if ui.add(TextEdit::singleline(&mut dir).desired_width(340.0)).labelled_by(l.id).changed() {
+        if text_field(ui, TextEdit::singleline(&mut dir).desired_width(340.0)).labelled_by(l.id).changed() {
             s.projects_dir = dir.into();
         }
         if ui.button(tr!("common.choose")).clicked() {
@@ -1165,7 +1166,7 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
     title(ui, tr!("project_settings.title"));
     Grid::new("project").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         let l = ui.label(tr!("project_settings.name"));
-        ui.text_edit_singleline(&mut p.name).labelled_by(l.id);
+        text_field(ui, TextEdit::singleline(&mut p.name)).labelled_by(l.id);
         ui.end_row();
         let family = p.family();
         ui.label(family.sdk_name());
@@ -1216,7 +1217,7 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
         });
         ui.end_row();
         let l = ui.label(tr!("project_settings.idf_args"));
-        ui.add(TextEdit::singleline(&mut p.idf_args).hint_text(tr!("project_settings.idf_args_hint"))).labelled_by(l.id);
+        text_field(ui, TextEdit::singleline(&mut p.idf_args).hint_text(tr!("project_settings.idf_args_hint"))).labelled_by(l.id);
         ui.end_row();
     });
     match buttons(ui, tr!("common.save"), !p.name.trim().is_empty()) {
@@ -1259,7 +1260,7 @@ fn prompt(app: &mut App, ui: &mut Ui, mut what: Prompt, mut text: String, focus:
     };
     title(ui, head);
     ui.weak(hint);
-    let r = ui.add(TextEdit::singleline(&mut text).hint_text(tr!("common.name")).desired_width(f32::INFINITY));
+    let r = text_field(ui, TextEdit::singleline(&mut text).hint_text(tr!("common.name")).desired_width(f32::INFINITY));
     if focus {
         r.request_focus();
     }
@@ -1522,7 +1523,8 @@ fn rename(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&r.old).monospace().strong());
             ui.label("→");
-            let e = ui.add_enabled(!r.busy, TextEdit::singleline(&mut r.new).font(egui::TextStyle::Monospace).desired_width(300.0));
+            let edit = TextEdit::singleline(&mut r.new).font(egui::TextStyle::Monospace).desired_width(300.0);
+            let e = ui.add_enabled_ui(!r.busy, |ui| text_field(ui, edit)).inner;
             if std::mem::take(&mut r.focus) {
                 e.request_focus();
             }

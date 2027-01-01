@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::dialogs::{self, Dialog};
 use crate::icons::Icon;
 use crate::size::bytes;
+use crate::text_menu::text_field;
 use egui::{Color32, ComboBox, Grid, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use std::path::PathBuf;
 
@@ -707,7 +708,7 @@ fn rows(ui: &mut Ui, w: &mut Editor, checked: &Checked, height: f32) {
                 }
                 let field = |ui: &mut Ui, text: &mut String, width: f32, hint: String, label: &str| {
                     // The grid itself would narrow the field to the header width.
-                    let r = ui.add(TextEdit::singleline(text).id_salt((label, i)).hint_text(hint).min_size(vec2(width, 0.0)));
+                    let r = text_field(ui, TextEdit::singleline(text).id_salt((label, i)).hint_text(hint).min_size(vec2(width, 0.0)));
                     r.widget_info(|| {
                         let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("{label} {}", i + 1));
                         info.current_text_value = Some(text.clone());

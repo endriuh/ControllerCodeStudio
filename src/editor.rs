@@ -12,6 +12,7 @@ use crate::snippets::{self, Session, Snippet};
 use crate::style::CodeStyle;
 use crate::symbols::{header_at, name_at, word_at};
 use crate::terminal::Severity;
+use crate::text_menu::{self, Edit};
 use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{
     Align, Color32, EventFilter, FontId, Galley, Id, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape,
@@ -1316,16 +1317,7 @@ pub fn show(
         let name = doc.menu_at.filter(|at| doc.text.is_char_boundary(*at)).filter(|at| name_at(&doc.path, &doc.text, *at).is_some());
         let at = name.unwrap_or(doc.cursor);
         let some = doc.menu_range.is_some_and(|r| !r.is_empty());
-        for (on, label, key, what) in [
-            (some, tr!("menu.copy"), "Ctrl+C", Clipboard::Copy),
-            (!readonly, tr!("menu.paste"), "Ctrl+V", Clipboard::Paste),
-            (some && !readonly, tr!("menu.cut"), "Ctrl+X", Clipboard::Cut),
-        ] {
-            if ui.add_enabled(on, egui::Button::new(label).shortcut_text(key)).clicked() {
-                clipboard = Some(what);
-                ui.close();
-            }
-        }
+        clipboard = text_menu::items(ui, some, !readonly);
         ui.separator();
         let mut item = |ui: &mut Ui, on: bool, label: &str, key: Command, a: Action| {
             if ui.add_enabled(on, egui::Button::new(label).shortcut_text(opts.shortcuts.label(key))).clicked() {
@@ -1574,32 +1566,27 @@ fn change_color(kind: changes::Kind, dark: bool) -> Color32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Clipboard {
-    Copy,
-    Paste,
-    Cut,
-}
-
 /// A non-empty selection in the editor.
 fn selection(ui: &Ui, id: Id) -> Option<CCursorRange> {
     egui::text_edit::TextEditState::load(ui.ctx(), id)?.cursor.char_range().filter(|r| !r.is_empty())
 }
 
-/// Clipboard commands from the context menu.
-fn use_clipboard(ui: &Ui, doc: &mut Doc, what: Clipboard) {
+/// Clipboard commands and deleting from the context menu.
+fn use_clipboard(ui: &Ui, doc: &mut Doc, what: Edit) {
     let Some(r) = doc.menu_range.map(|r| r.as_sorted_char_range()) else { return };
     let range = to_byte(&doc.text, r.start.0)..to_byte(&doc.text, r.end.0);
     // Pasted text goes where the focus is and replaces the selection.
     set_selection(ui, doc.id, &doc.text, range.clone());
     ui.memory_mut(|m| m.request_focus(doc.id));
-    if what == Clipboard::Paste {
+    if what == Edit::Paste {
         // Only the system knows the clipboard contents; they will come as an event in the next frame.
         ui.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         return;
     }
-    ui.copy_text(doc.text[range.clone()].to_owned());
-    if what == Clipboard::Cut {
+    if what != Edit::Delete {
+        ui.copy_text(doc.text[range.clone()].to_owned());
+    }
+    if matches!(what, Edit::Cut | Edit::Delete) {
         doc.cursor = range.start;
         doc.text.replace_range(range, "");
         set_cursor(ui, doc.id, &doc.text, doc.cursor);

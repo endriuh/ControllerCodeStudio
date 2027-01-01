@@ -7,6 +7,7 @@ use crate::idf::{Env, Family};
 use crate::memory::{self, Memory};
 use crate::registers::{Access, Lookup, Peripheral, Values};
 use crate::shortcuts::Command;
+use crate::text_menu::text_field;
 use crate::ui::{row_button, row_list};
 use egui::{Align, Button, ComboBox, Key, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
 
@@ -174,13 +175,6 @@ impl App {
                     }
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(s) = &mut self.debug
-                    && ui.add_enabled(!s.lines.is_empty(), Button::new(tr!("console.clear"))).on_hover_text(tr!("debug.clear_hint")).clicked()
-                {
-                    s.clear_lines();
-                }
-            });
         });
     }
 
@@ -243,7 +237,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 add = ui.add(Icon::PLUS.only()).on_hover_text(tr!("debug.watch_hint")).clicked();
                 let field = TextEdit::singleline(&mut self.new_watch).hint_text(tr!("debug.watch")).desired_width(ui.available_width().min(170.0));
-                let r = ui.add(field).on_hover_text(tr!("debug.watch_hint"));
+                let r = text_field(ui, field).on_hover_text(tr!("debug.watch_hint"));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     add = true;
                     r.request_focus();
@@ -348,7 +342,7 @@ impl App {
                     ui.selectable_value(&mut view.peripheral, p.name.clone(), &p.name).on_hover_text(&p.about);
                 }
             });
-            ui.add(TextEdit::singleline(&mut view.filter).hint_text(tr!("registers.filter")).desired_width(ui.available_width()));
+            text_field(ui, TextEdit::singleline(&mut view.filter).hint_text(tr!("registers.filter")).desired_width(ui.available_width()));
         });
         let Some(p) = chip.peripherals.iter().find(|p| p.name == view.peripheral) else { return };
         s.refresh_registers(p);
@@ -384,7 +378,7 @@ impl App {
                     }
                 });
                 let field = TextEdit::singleline(&mut self.memory.text).hint_text(tr!("debug.memory_address")).desired_width(ui.available_width());
-                let r = ui.add(field).on_hover_text(tr!("debug.memory_hint"));
+                let r = text_field(ui, field).on_hover_text(tr!("debug.memory_hint"));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     s.show_memory(&self.memory.text);
                 }

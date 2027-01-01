@@ -10,6 +10,7 @@ use crate::recent::{self, RowAction};
 use crate::shortcuts::Command;
 use crate::symbols::Location;
 use crate::terminal::{self, Severity};
+use crate::text_menu::text_field;
 use egui::containers::menu::MenuButton;
 use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{
@@ -1383,7 +1384,7 @@ impl App {
     fn find_bar(&mut self, ui: &mut Ui) {
         Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let r = ui.add(TextEdit::singleline(&mut self.find.query).hint_text(tr!("find.find")).desired_width(200.0));
+                let r = text_field(ui, TextEdit::singleline(&mut self.find.query).hint_text(tr!("find.find")).desired_width(200.0));
                 if std::mem::take(&mut self.find.focus) {
                     r.request_focus();
                 }
@@ -1398,7 +1399,7 @@ impl App {
                 }
                 ui.checkbox(&mut self.find.case, tr!("find.case"));
                 ui.label(tr!("find.results", count = self.find.matches.len()));
-                ui.add(TextEdit::singleline(&mut self.find.replace).hint_text(tr!("find.replace_with")).desired_width(160.0));
+                text_field(ui, TextEdit::singleline(&mut self.find.replace).hint_text(tr!("find.replace_with")).desired_width(160.0));
                 let can = !self.find.matches.is_empty() && self.doc().is_some_and(|d| !d.readonly);
                 if ui.add_enabled(can, Button::new(tr!("find.replace_all"))).clicked() {
                     self.replace_all();
@@ -1523,7 +1524,7 @@ impl App {
                         }
                     });
                 }
-                if matches!(self.tab, Tab::Problems | Tab::Symbols | Tab::Search) {
+                if matches!(self.tab, Tab::Problems | Tab::Symbols | Tab::Search | Tab::Git | Tab::Debug) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.clear_list(ui));
                 }
             });
@@ -1534,11 +1535,13 @@ impl App {
         stage
     }
 
-    /// The button clearing the list of problems, symbols or search results.
+    /// The button clearing the list of problems, symbols or search results, or the output of Git and of the debugged program.
     fn clear_list(&mut self, ui: &mut Ui) {
         let (full, hint) = match self.tab {
             Tab::Problems => (!self.build_problems.is_empty() || self.diagnostics.values().any(|d| !d.is_empty()), tr!("problems.clear_hint")),
             Tab::Search => (self.search.shown, tr!("find.clear_hint")),
+            Tab::Git => (self.git.can_clear(), tr!("console.clear_hint")),
+            Tab::Debug => (self.debug.as_ref().is_some_and(|s| !s.lines.is_empty()), tr!("debug.clear_hint")),
             _ => (self.lookup.is_some(), tr!("symbols.clear_hint")),
         };
         if !ui.add_enabled(full, Button::new(tr!("console.clear"))).on_hover_text(hint).clicked() {
@@ -1551,6 +1554,12 @@ impl App {
                 self.diagnostics.clear();
             }
             Tab::Search => self.clear_search(),
+            Tab::Git => self.git.clear(),
+            Tab::Debug => {
+                if let Some(s) = &mut self.debug {
+                    s.clear_lines();
+                }
+            }
             _ => self.lookup = None,
         }
     }
@@ -1678,7 +1687,7 @@ impl App {
                 ui.separator();
                 let l = ui.label(tr!("monitor.tag"));
                 let field = TextEdit::singleline(&mut self.monitor.tags).hint_text(tr!("monitor.tag_example")).desired_width(ui.available_width().min(170.0));
-                let r = ui.add(field).labelled_by(l.id).on_hover_text(tr!("monitor.tag_hint"));
+                let r = text_field(ui, field).labelled_by(l.id).on_hover_text(tr!("monitor.tag_hint"));
                 back |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
             self.focus_terminal |= back;
@@ -1780,7 +1789,7 @@ impl App {
     fn search_panel(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             let hint = if self.search.in_file { tr!("menu.find_in_file") } else { tr!("menu.find_in_project") };
-            let r = ui.add(TextEdit::singleline(&mut self.search.query).hint_text(hint).desired_width(260.0));
+            let r = text_field(ui, TextEdit::singleline(&mut self.search.query).hint_text(hint).desired_width(260.0));
             if std::mem::take(&mut self.search.focus) {
                 r.request_focus();
             }

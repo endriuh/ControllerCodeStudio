@@ -3,10 +3,11 @@
 
 use crate::app::{App, Msg, Pick, Tab};
 use crate::dialogs::{self, Dialog};
-use crate::git::{self, Change, Commit, Info};
+use crate::git::{self, Change, Commit, Host, Info, Page};
 use crate::icons::{GAP, Icon};
 use crate::shortcuts::Command;
 use crate::terminal::Terminal;
+use crate::text_menu::text_field;
 use crate::ui::{ACCENT, DANGER, row_button, row_list};
 use egui::containers::menu::SubMenuButton;
 use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
@@ -45,10 +46,7 @@ pub enum Act {
     CompareBranch,
     History,
     Revision,
-    GitHub,
-    PullRequests,
-    NewPullRequest,
-    Issues,
+    Web(Host, Page),
     Remotes,
     Clone,
     Operations,
@@ -83,10 +81,15 @@ impl Act {
             Self::CompareBranch => tr!("git.compare_branch"),
             Self::History => tr!("git.history"),
             Self::Revision => tr!("git.revision"),
-            Self::GitHub => tr!("git.github_open"),
-            Self::PullRequests => "Pull Requests",
-            Self::NewPullRequest => tr!("git.github_new_pr"),
-            Self::Issues => "Issues",
+            Self::Web(Host::GitHub, Page::Home) => tr!("git.github_open"),
+            Self::Web(Host::GitLab, Page::Home) => tr!("git.gitlab_open"),
+            Self::Web(Host::Bitbucket, Page::Home) => tr!("git.bitbucket_open"),
+            Self::Web(Host::Codeberg, Page::Home) => tr!("git.codeberg_open"),
+            Self::Web(Host::GitLab, Page::Requests) => "Merge Requests",
+            Self::Web(Host::GitLab, Page::NewRequest) => tr!("git.new_mr"),
+            Self::Web(_, Page::Requests) => "Pull Requests",
+            Self::Web(_, Page::NewRequest) => tr!("git.new_pr"),
+            Self::Web(_, Page::Issues) => "Issues",
             Self::Remotes => tr!("git.remotes"),
             Self::Clone => "Clone…",
             Self::Operations => tr!("git.operations"),
@@ -202,6 +205,28 @@ impl Default for State {
 impl State {
     pub(crate) fn running(&self) -> bool {
         self.term.as_ref().is_some_and(Terminal::running)
+    }
+
+    pub(crate) fn can_clear(&self) -> bool {
+        !matches!(self.view, View::Output) || self.term.as_ref().is_some_and(Terminal::can_clear)
+    }
+
+    /// Empties the “Git” tab. The output of a command that is still running stays when something else covers it.
+    pub(crate) fn clear(&mut self) {
+        let covered = !matches!(self.view, View::Output);
+        self.view = View::Output;
+        self.back = None;
+        match &mut self.term {
+            Some(t) if t.running() => {
+                if !covered {
+                    // The row with the cursor may be a password question.
+                    t.clear(true);
+                }
+            }
+            // The result of the command has not been reported yet.
+            Some(t) if !self.handled => t.clear(false),
+            _ => self.term = None,
+        }
     }
 }
 
@@ -382,15 +407,8 @@ impl App {
             rel if rel.is_empty() => act.title().to_owned(),
             rel => format!("{}: {rel}", act.title()),
         };
-        let page = |page: &'static str| {
-            let root = root.clone();
-            self.job(move || Msg::Git(Reply::Page(git::github(&root, page))));
-        };
         match act {
-            Act::GitHub => page(""),
-            Act::PullRequests => page("/pulls"),
-            Act::NewPullRequest => page("/compare/{branch}?expand=1"),
-            Act::Issues => page("/issues"),
+            Act::Web(host, page) => self.job(move || Msg::Git(Reply::Page(git::web_page(&root, host, page)))),
             Act::Fetch => self.git_terminal(act.title(), &root, &["fetch", "--all"], None),
             Act::Add => self.git_run(&root.clone(), &title, Then::Close, move || git::add(&root, &path)),
             Act::Ignore => self.git_run(&root.clone(), &title, Then::Close, move || git::ignore(&root, &path)),
@@ -672,9 +690,13 @@ impl App {
             }
         });
         ui.separator();
-        self.git_submenu(ui, "GitHub", on, |app, ui| {
-            app.git_items(ui, &[Act::GitHub, Act::PullRequests, Act::NewPullRequest, Act::Issues], &dir, true);
-        });
+        for host in Host::ALL {
+            self.git_submenu(ui, host.name(), on, |app, ui| {
+                for page in Page::ALL.into_iter().filter(|p| host.path(*p).is_some()) {
+                    app.git_item(ui, Act::Web(host, page), &dir, true);
+                }
+            });
+        }
         self.git_item(ui, Act::Remotes, &dir, on);
         self.git_item(ui, Act::Clone, &dir, true);
         ui.separator();
@@ -890,7 +912,7 @@ pub(crate) fn text_lines(ui: &mut Ui, id: &str, lines: &[String], diff: bool, da
 fn pick_or_type<'a>(ui: &mut Ui, label: &str, text: &mut String, options: impl Iterator<Item = (&'a str, String)>) {
     let l = ui.label(label);
     ui.horizontal(|ui| {
-        ui.add(TextEdit::singleline(text).desired_width(250.0)).labelled_by(l.id);
+        text_field(ui, TextEdit::singleline(text).desired_width(250.0)).labelled_by(l.id);
         ComboBox::from_id_salt(label).selected_text("").width(0.0).show_ui(ui, |ui| {
             for (value, name) in options {
                 if ui.selectable_label(text == value, name).clicked() {
@@ -904,7 +926,7 @@ fn pick_or_type<'a>(ui: &mut Ui, label: &str, text: &mut String, options: impl I
 
 fn field(ui: &mut Ui, label: &str, text: &mut String, focus: bool) {
     let l = ui.label(label);
-    let r = ui.add(TextEdit::singleline(text).desired_width(330.0)).labelled_by(l.id);
+    let r = text_field(ui, TextEdit::singleline(text).desired_width(330.0)).labelled_by(l.id);
     if focus {
         r.request_focus();
     }
@@ -1038,7 +1060,7 @@ fn simple_body(app: &mut App, ui: &mut Ui, w: &mut Window, focus: bool) -> bool 
                 field(ui, tr!("git.url"), url, focus);
                 let l = ui.label(tr!("common.folder"));
                 ui.horizontal(|ui| {
-                    ui.add(TextEdit::singleline(parent).desired_width(240.0)).labelled_by(l.id);
+                    text_field(ui, TextEdit::singleline(parent).desired_width(240.0)).labelled_by(l.id);
                     if ui.button(tr!("common.choose")).clicked() {
                         app.pick(Pick::ProjectParent, Path::new(parent.as_str()));
                     }
@@ -1396,7 +1418,7 @@ fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool,
     }
     ui.add_space(6.0);
     let l = ui.label(tr!("git.message"));
-    let r = ui.add(TextEdit::multiline(message).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(l.id);
+    let r = text_field(ui, TextEdit::multiline(message).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(l.id);
     if focus {
         r.request_focus();
     }

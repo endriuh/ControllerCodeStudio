@@ -681,6 +681,12 @@ impl Terminal {
                 ui.copy_text(self.text());
                 ui.close();
             }
+            if ui.add_enabled(self.running(), egui::Button::new(tr!("menu.paste"))).clicked() {
+                // The contents will come as an event, and only to the focused console.
+                response.request_focus();
+                ui.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.close();
+            }
         });
         response
     }

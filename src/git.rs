@@ -604,35 +604,99 @@ pub fn apply_patch(root: &Path, file: &Path) -> Result<(), String> {
     run(root, &["apply", "--whitespace=nowarn", "--", &file.to_string_lossy()]).map(drop)
 }
 
-// ------------------------------------------------------------ GitHub and names
+// ------------------------------------------------------------ hosting services and names
 
-/// The repository page on GitHub from the address of the remote repository.
-pub fn github_page(url: &str) -> Option<String> {
-    let rest = url.trim().trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let path = if let Some(p) = rest.strip_prefix("git@github.com:") {
-        p
-    } else {
-        // The address may contain a user name and a token that must not be passed to the browser.
-        let (_, after) = rest.split_once("://")?;
-        let (host, path) = after.split_once('/')?;
-        let host = host.rsplit('@').next()?.split(':').next()?;
-        if host != "github.com" {
-            return None;
-        }
-        path
-    };
-    let (owner, repo) = path.split_once('/')?;
-    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| format!("https://github.com/{owner}/{repo}"))
+/// A service that stores repositories and shows them in the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    GitHub,
+    GitLab,
+    Bitbucket,
+    Codeberg,
 }
 
-/// The GitHub page of the repository: `page` is e.g. `/issues`, and `{branch}` is replaced with the current branch.
-pub fn github(root: &Path, page: &str) -> Result<String, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Requests,
+    NewRequest,
+    Issues,
+}
+
+impl Page {
+    pub const ALL: [Self; 4] = [Self::Home, Self::Requests, Self::NewRequest, Self::Issues];
+}
+
+impl Host {
+    pub const ALL: [Self; 4] = [Self::GitHub, Self::GitLab, Self::Bitbucket, Self::Codeberg];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+            Self::Bitbucket => "Bitbucket",
+            Self::Codeberg => "Codeberg",
+        }
+    }
+
+    fn domain(self) -> &'static str {
+        match self {
+            Self::GitHub => "github.com",
+            Self::GitLab => "gitlab.com",
+            Self::Bitbucket => "bitbucket.org",
+            Self::Codeberg => "codeberg.org",
+        }
+    }
+
+    /// The end of the page address; `{branch}` stands for the current branch. `None` when the service has no such page.
+    pub fn path(self, page: Page) -> Option<&'static str> {
+        Some(match (self, page) {
+            (_, Page::Home) => "",
+            (Self::GitHub | Self::Codeberg, Page::Requests) => "/pulls",
+            (Self::GitHub, Page::NewRequest) => "/compare/{branch}?expand=1",
+            (Self::Codeberg, Page::NewRequest) => "/compare/{branch}",
+            (Self::GitHub | Self::Codeberg, Page::Issues) => "/issues",
+            (Self::GitLab, Page::Requests) => "/-/merge_requests",
+            (Self::GitLab, Page::NewRequest) => "/-/merge_requests/new?merge_request%5Bsource_branch%5D={branch}",
+            (Self::GitLab, Page::Issues) => "/-/issues",
+            (Self::Bitbucket, Page::Requests) => "/pull-requests/",
+            (Self::Bitbucket, Page::NewRequest) => "/pull-requests/new?source={branch}",
+            // Bitbucket removed issues in August 2026.
+            (Self::Bitbucket, Page::Issues) => return None,
+        })
+    }
+
+    /// The repository page from the address of the remote repository.
+    pub fn repository(self, url: &str) -> Option<String> {
+        let domain = self.domain();
+        let rest = url.trim().trim_end_matches('/');
+        let rest = rest.strip_suffix(".git").unwrap_or(rest);
+        let path = if let Some(p) = rest.strip_prefix("git@").and_then(|r| r.strip_prefix(domain)?.strip_prefix(':')) {
+            p
+        } else {
+            // The address may contain a user name and a token that must not be passed to the browser.
+            let (_, after) = rest.split_once("://")?;
+            let (host, path) = after.split_once('/')?;
+            let host = host.rsplit('@').next()?.split(':').next()?;
+            if host != domain {
+                return None;
+            }
+            path
+        };
+        // Only GitLab has groups inside groups.
+        let parts = path.split('/').count();
+        let whole = parts == 2 || parts > 2 && self == Self::GitLab;
+        (whole && path.split('/').all(|p| !p.is_empty())).then(|| format!("https://{domain}/{path}"))
+    }
+}
+
+/// The address of a page of the repository in the given service.
+pub fn web_page(root: &Path, host: Host, page: Page) -> Result<String, String> {
     let i = info(root)?;
     let tracked = i.upstream.as_ref().map(|(r, _)| r.as_str());
     let mut remotes: Vec<_> = i.remotes.iter().collect();
     remotes.sort_by_key(|(n, _)| (Some(n.as_str()) != tracked, n != "origin"));
-    let base = remotes.iter().find_map(|(_, url)| github_page(url)).ok_or(tr!("git.not_github"))?;
+    let base = remotes.iter().find_map(|(_, url)| host.repository(url)).ok_or_else(|| tr!("git.not_connected", host = host.name()))?;
     let mut branch = String::new();
     for b in i.upstream.map_or(i.branch, |(_, b)| b).bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
@@ -641,7 +705,7 @@ pub fn github(root: &Path, page: &str) -> Result<String, String> {
             branch += &format!("%{b:02X}");
         }
     }
-    Ok(base + &page.replace("{branch}", &branch))
+    Ok(base + &host.path(page).unwrap_or_default().replace("{branch}", &branch))
 }
 
 /// The folder name that `git clone` would choose for the address.
@@ -843,14 +907,41 @@ mod tests {
     }
 
     #[test]
+    fn web_pages_of_every_host() {
+        let (_t, root) = repo();
+        run(&root, &["symbolic-ref", "HEAD", "refs/heads/new/a&b"]).unwrap();
+        run(&root, &["remote", "add", "origin", "git@gitlab.com:group/sub/house.git"]).unwrap();
+        run(&root, &["remote", "add", "mirror", "https://codeberg.org/ola/house.git"]).unwrap();
+        let page = |host, page| web_page(&root, host, page);
+        assert_eq!(
+            page(Host::GitLab, Page::NewRequest).unwrap(),
+            "https://gitlab.com/group/sub/house/-/merge_requests/new?merge_request%5Bsource_branch%5D=new/a%26b"
+        );
+        assert_eq!(page(Host::Codeberg, Page::NewRequest).unwrap(), "https://codeberg.org/ola/house/compare/new/a%26b");
+        assert_eq!(page(Host::Codeberg, Page::Home).unwrap(), "https://codeberg.org/ola/house");
+        assert!(page(Host::Bitbucket, Page::Home).unwrap_err().contains("Bitbucket"));
+    }
+
+    #[test]
     fn github_address_is_recognized() {
         let page = Some("https://github.com/ola/house".to_owned());
         for url in ["git@github.com:ola/house.git", "https://github.com/ola/house", "https://ola:token@github.com/ola/house.git/", "ssh://git@github.com:22/ola/house.git"] {
-            assert_eq!(github_page(url), page, "{url}");
+            assert_eq!(Host::GitHub.repository(url), page, "{url}");
         }
         for url in ["https://gitlab.com/ola/house", "/home/ola/house.git", "https://github.com.bad.example/ola/house", "https://github.com/ola", ""] {
-            assert_eq!(github_page(url), None, "{url}");
+            assert_eq!(Host::GitHub.repository(url), None, "{url}");
         }
+        let page = |host: Host, url: &str| host.repository(url);
+        for (host, domain) in [(Host::GitLab, "gitlab.com"), (Host::Bitbucket, "bitbucket.org"), (Host::Codeberg, "codeberg.org")] {
+            let expected = Some(format!("https://{domain}/ola/house"));
+            for url in [format!("git@{domain}:ola/house.git"), format!("https://ola:token@{domain}/ola/house.git"), format!("ssh://git@{domain}/ola/house")] {
+                assert_eq!(page(host, &url), expected, "{url}");
+                assert_eq!(page(Host::GitHub, &url), None, "{url}");
+            }
+        }
+        assert_eq!(page(Host::GitLab, "git@gitlab.com:group/sub/house.git").as_deref(), Some("https://gitlab.com/group/sub/house"));
+        assert_eq!(page(Host::GitLab, "https://gitlab.com/group//house"), None);
+        assert_eq!(page(Host::Codeberg, "https://codeberg.org/a/b/c"), None);
         assert_eq!(clone_name("git@github.com:ola/house.git"), "house");
         assert_eq!(clone_name("https://github.com/ola/house/"), "house");
     }

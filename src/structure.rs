@@ -4,6 +4,7 @@ use crate::app::App;
 use crate::dialogs;
 use crate::highlight::Kind;
 use crate::icons::{GAP, Icon};
+use crate::text_menu::text_field;
 use egui::{AtomExt, Button, EventFilter, Key, Modifiers, RichText, ScrollArea, TextEdit, Ui, vec2};
 use serde_json::Value;
 
@@ -211,7 +212,7 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Structure>) -> Option<Box<Str
         .desired_width(f32::INFINITY)
         // Without this an arrow key would move the focus to the list.
         .event_filter(EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() });
-    let r = ui.add(field);
+    let r = text_field(ui, field);
     if std::mem::take(&mut w.focus) {
         r.request_focus();
     }

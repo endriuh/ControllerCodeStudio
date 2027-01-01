@@ -3,6 +3,7 @@
 use crate::app::{App, Msg};
 use crate::dialogs::{self, Dialog};
 use crate::icons::{GAP, Icon};
+use crate::text_menu::text_field;
 use crate::{lsp, symbols};
 use egui::{AtomExt, Button, EventFilter, Key, Modifiers, RichText, ScrollArea, TextEdit, Ui, vec2};
 use std::path::{Path, PathBuf};
@@ -188,7 +189,7 @@ pub fn open_file(app: &mut App, ui: &mut Ui, mut w: Box<OpenFile>) -> Option<Box
         .desired_width(f32::INFINITY)
         // Without this an arrow key would move the focus to the list.
         .event_filter(EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() });
-    let r = ui.add(field);
+    let r = text_field(ui, field);
     if std::mem::take(&mut w.focus) {
         r.request_focus();
     }
@@ -246,7 +247,7 @@ pub fn goto_line(app: &mut App, ui: &mut Ui, mut w: GotoLine) -> Option<GotoLine
     dialogs::title(ui, tr!("navigate.line_title"));
     let lines = app.doc().map_or(1, |d| d.text.matches('\n').count() + 1);
     ui.weak(tr!("navigate.line_hint", count = lines));
-    let r = ui.add(TextEdit::singleline(&mut w.text).desired_width(f32::INFINITY));
+    let r = text_field(ui, TextEdit::singleline(&mut w.text).desired_width(f32::INFINITY));
     if std::mem::take(&mut w.focus) {
         r.request_focus();
     }

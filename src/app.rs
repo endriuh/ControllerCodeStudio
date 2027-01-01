@@ -10,6 +10,7 @@ use crate::import::Plan;
 use crate::fixes::{self, Change, QuickFix};
 use crate::lsp::{self, Client, Incoming};
 use crate::project::{self, Project};
+use crate::fonts::Font;
 use crate::settings::{PanelTabs, Settings};
 use crate::snippets;
 use crate::symbols::{self, Location, word_at};
@@ -96,6 +97,8 @@ pub enum Msg {
     /// A created shortcut to the program.
     Launcher(Result<crate::launcher::Created, String>),
     FolderOpened(Result<(), String>),
+    /// The monospaced fonts of the system.
+    Fonts(Vec<Font>),
     /// The conversation to resume in the “AI” chat started at the given time.
     AiSession(SystemTime, crate::ai::Session),
     /// Someone started the program a second time, possibly with a project.
@@ -337,6 +340,10 @@ pub struct App {
     /// The size of the most recently built program.
     pub size: Option<crate::size::Report>,
     pub shell: Option<Terminal>,
+    /// The fonts to choose from for the terminal, read when its settings are opened.
+    pub fonts: Vec<Font>,
+    /// The fonts given to `egui`: of the terminal and of its preview in the settings.
+    installed_fonts: (Font, Font),
     /// The assistant started in the “AI” tab.
     pub ai: Option<crate::ai::Chat>,
     pub focus_terminal: bool,
@@ -437,7 +444,10 @@ impl App {
         crate::lang::install(settings_dir);
         let (languages, lang_errors) = crate::lang::start(settings_dir, &mut settings.language);
         let (tx, rx) = channel();
-        crate::ui::install_fonts(ctx);
+        let font = settings.terminal.font.clone();
+        crate::fonts::install(ctx, &font, &font);
+        // SVG support for file icons.
+        egui_extras::install_image_loaders(ctx);
         crate::ui::apply_theme(ctx, settings.dark);
         let mut app = Self {
             ctx: ctx.clone(),
@@ -465,6 +475,8 @@ impl App {
             monitor: crate::monitor::Options { time: settings.monitor_time, ..Default::default() },
             installs: idf::discover(&settings.idf_roots),
             icon: crate::ui::load_icon(ctx),
+            fonts: vec![],
+            installed_fonts: (font.clone(), font),
             settings,
             languages,
             ports: vec![],
@@ -1297,6 +1309,17 @@ impl App {
         self.size = None;
         self.configure_on_env = true;
         self.load_env();
+    }
+
+    /// Loads the terminal font after a change, also the one being chosen in the settings.
+    pub(crate) fn update_fonts(&mut self) {
+        let chosen = &self.settings.terminal.font;
+        let preview = if let Some(Dialog::Settings(w)) = &self.dialog { &w.options.terminal.font } else { chosen };
+        if (chosen, preview) != (&self.installed_fonts.0, &self.installed_fonts.1) {
+            crate::fonts::install(&self.ctx, chosen, preview);
+            self.installed_fonts = (chosen.clone(), preview.clone());
+            self.ctx.request_repaint();
+        }
     }
 
     pub fn open_shell(&mut self) {
@@ -2960,6 +2983,7 @@ impl App {
                 }
             }
             Msg::ProjectRenamed(old, r) => self.project_renamed(&old, r),
+            Msg::Fonts(fonts) => self.fonts = fonts,
             Msg::AiSession(since, session) => self.resume_ai(since, session),
             Msg::Launcher(Ok(c)) => {
                 let file = c.file.display();

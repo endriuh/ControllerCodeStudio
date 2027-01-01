@@ -1,6 +1,7 @@
 //! Global program settings (shared by all projects).
 
 use crate::ai::AiSettings;
+use crate::fonts::Font;
 use crate::highlight::Colors;
 use crate::naming::Warnings;
 use crate::shortcuts::Shortcuts;
@@ -37,6 +38,23 @@ pub struct PanelTabs {
 impl Default for PanelTabs {
     fn default() -> Self {
         Self { cmake: true, terminal: true, problems: true, symbols: true, ai: false }
+    }
+}
+
+/// The look of the “Terminal” and “AI” tabs; the other consoles have `console_font_size`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    pub font: Font,
+    pub font_size: f32,
+    /// The shade of gray of the background, from 0 (black). `None` means the background of the theme.
+    pub background: Option<u8>,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        // As in the terminals of Linux desktops: DejaVu Sans Mono 10 pt.
+        Self { font: Font::default(), font_size: 13.0, background: None }
     }
 }
 
@@ -89,6 +107,7 @@ pub struct Settings {
     pub style: CodeStyle,
     pub warnings: Warnings,
     pub shortcuts: Shortcuts,
+    pub terminal: TerminalSettings,
     pub ai: AiSettings,
     /// The directory the settings were loaded from.
     #[serde(skip)]
@@ -131,6 +150,7 @@ impl Default for Settings {
             style: CodeStyle::default(),
             warnings: Warnings::default(),
             shortcuts: Shortcuts::default(),
+            terminal: TerminalSettings::default(),
             ai: AiSettings::default(),
             dir: PathBuf::new(),
         }
@@ -158,6 +178,7 @@ impl Settings {
         s.style.normalize();
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.console_font_size = s.console_font_size.clamp(7.0, 40.0);
+        s.terminal.font_size = s.terminal.font_size.clamp(7.0, 40.0);
         s.bottom_height = s.bottom_height.clamp(100.0, 4000.0);
         s.tree_width = s.tree_width.clamp(100.0, 4000.0);
         s.start_console_height = s.start_console_height.clamp(120.0, 4000.0);

@@ -6,7 +6,7 @@
 use crate::app::{App, Msg};
 use crate::icons::Icon;
 use crate::settings_pages::group_title;
-use crate::terminal::Terminal;
+use crate::terminal::{Look, Terminal};
 use crate::text_menu::text_field;
 use crate::ui::note_terminal;
 use egui::{Button, CentralPanel, ComboBox, Frame, Grid, Margin, Panel, RichText, ScrollArea, TextEdit, Ui, vec2};
@@ -395,7 +395,7 @@ impl App {
             let focus = std::mem::take(&mut self.focus_terminal);
             match &mut self.ai {
                 Some(chat) => {
-                    let r = chat.term.show(ui, self.settings.console_font_size, self.settings.dark);
+                    let r = chat.term.show(ui, &Look::terminal(&self.settings));
                     note_terminal(ui, &r, focus);
                 }
                 None => {

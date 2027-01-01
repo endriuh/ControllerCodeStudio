@@ -123,6 +123,7 @@ pub enum SettingsPage {
     Style,
     Warnings,
     Shortcuts,
+    Terminal,
     Ai,
     Esp,
     Esp8266,
@@ -141,6 +142,7 @@ impl SettingsPage {
             Self::Style => tr!("settings.style"),
             Self::Warnings => tr!("settings.warnings"),
             Self::Shortcuts => tr!("settings.shortcuts"),
+            Self::Terminal => tr!("task.terminal"),
             Self::Ai => "AI",
             Self::Esp => Family::Esp32.name(),
             Self::Esp8266 => Family::Esp8266.name(),
@@ -158,6 +160,7 @@ impl SettingsPage {
                     style: s.style.clone(),
                     warnings: s.warnings.clone(),
                     shortcuts: s.shortcuts.clone(),
+                    terminal: s.terminal.clone(),
                     ai: s.ai.clone(),
                     ..d
                 };
@@ -167,6 +170,7 @@ impl SettingsPage {
             Self::Style => Settings { style: d.style, ..s },
             Self::Warnings => Settings { warnings: d.warnings, ..s },
             Self::Shortcuts => Settings { shortcuts: d.shortcuts, ..s },
+            Self::Terminal => Settings { terminal: d.terminal, ..s },
             Self::Ai => Settings { ai: d.ai, ..s },
             Self::Esp | Self::Esp8266 => s,
         }
@@ -959,6 +963,7 @@ fn with_options(base: &Settings, from: &Settings) -> Settings {
         style: from.style.clone(),
         warnings: from.warnings.clone(),
         shortcuts: from.shortcuts.clone(),
+        terminal: from.terminal.clone(),
         ai: from.ai.clone(),
         ..base.clone()
     }
@@ -1015,6 +1020,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                     });
                 }
                 button(ui, SettingsPage::Shortcuts);
+                button(ui, SettingsPage::Terminal);
                 button(ui, SettingsPage::Ai);
                 button(ui, SettingsPage::Esp);
                 button(ui, SettingsPage::Esp8266);
@@ -1030,6 +1036,9 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                     if page == SettingsPage::Esp {
                         app.need_releases();
                     }
+                    if page == SettingsPage::Terminal {
+                        app.job(|| Msg::Fonts(crate::fonts::available()));
+                    }
                 }
             });
         });
@@ -1044,6 +1053,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 SettingsPage::Style => pages::style(ui, &mut w.options, crate::style::project_file(&app.dir()).as_deref()),
                 SettingsPage::Warnings => pages::warnings(ui, &mut w.options),
                 SettingsPage::Shortcuts => {}
+                SettingsPage::Terminal => pages::terminal(ui, &mut w.options, &app.fonts),
                 SettingsPage::Ai => crate::ai::page(ui, &mut w.options.ai),
                 SettingsPage::Esp | SettingsPage::Esp8266 => {
                     let started = idf_page(app, ui, w.manager());
@@ -1511,7 +1521,7 @@ fn menuconfig(app: &mut App, ui: &mut Ui) {
             });
         });
         ui.add_space(4.0);
-        let r = t.term.show(ui, app.settings.console_font_size, app.settings.dark);
+        let r = t.term.show(ui, &crate::terminal::Look::console(&app.settings));
         let free = app.dialog.is_none() && ui.memory(|m| m.focused()).is_none();
         if std::mem::take(&mut app.focus_terminal) || free {
             r.request_focus();

@@ -11,7 +11,7 @@ use crate::new_item::{self, Kind};
 use crate::recent::{self, RowAction};
 use crate::shortcuts::Command;
 use crate::symbols::Location;
-use crate::terminal::{self, Severity};
+use crate::terminal::{Look, Severity};
 use crate::text_menu::text_field;
 use egui::containers::menu::MenuButton;
 use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
@@ -34,7 +34,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x6B, 0x40);
 /// The background of buttons that delete something irreversibly.
 pub const DANGER: Color32 = Color32::from_rgb(0xB0, 0x38, 0x30);
 /// The heavier font of the light theme; the default one is too thin on a light background.
-const LIGHT_FONT: &str = "light";
+pub(crate) const LIGHT_FONT: &str = "light";
 
 /// The initial window size.
 pub const WINDOW_SIZE: [f32; 2] = [MIN_WINDOW_SIZE[0], 820.0];
@@ -42,27 +42,6 @@ pub const WINDOW_SIZE: [f32; 2] = [MIN_WINDOW_SIZE[0], 820.0];
 const MIN_SIDE: f32 = 12.0;
 /// A narrower window would wrap the toolbar to a new line.
 pub const MIN_WINDOW_SIZE: [f32; 2] = [940.0, 480.0];
-
-/// Fonts and image support. Hack supplements the interface font with arrows and symbols. The console has its own, lighter font.
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        f.push("Hack".into());
-    }
-    let light = egui::FontData::from_static(include_bytes!("../assets/JetBrainsMonoNL-Light.ttf"));
-    fonts.font_data.insert(terminal::FONT.into(), light.into());
-    let mut family = vec![terminal::FONT.to_owned()];
-    family.extend(fonts.families.get(&egui::FontFamily::Monospace).into_iter().flatten().cloned());
-    fonts.families.insert(egui::FontFamily::Name(terminal::FONT.into()), family);
-    let regular = egui::FontData::from_static(include_bytes!("../assets/Ubuntu-R.ttf"));
-    fonts.font_data.insert(LIGHT_FONT.into(), regular.into());
-    let mut family = vec![LIGHT_FONT.to_owned()];
-    family.extend(fonts.families.get(&egui::FontFamily::Proportional).into_iter().flatten().cloned());
-    fonts.families.insert(egui::FontFamily::Name(LIGHT_FONT.into()), family);
-    ctx.set_fonts(fonts);
-    // SVG support for file icons.
-    egui_extras::install_image_loaders(ctx);
-}
 
 /// The icon reduced by half, so that it is not jagged on the start screen.
 pub fn load_icon(ctx: &egui::Context) -> egui::TextureHandle {
@@ -172,6 +151,7 @@ impl eframe::App for App {
         self.center_window(ctx);
         self.maximize_window(ctx);
         self.tick();
+        self.update_fonts();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -1491,7 +1471,7 @@ impl App {
                     if !t.running() {
                         restart = ui.button(tr!("panel.restart_terminal")).clicked();
                     }
-                    let r = t.show(ui, self.settings.console_font_size, self.settings.dark);
+                    let r = t.show(ui, &Look::terminal(&self.settings));
                     note_terminal(ui, &r, focus);
                 }
                 if restart {
@@ -1702,12 +1682,12 @@ impl App {
             self.monitor_bar(ui);
         }
         let focus = std::mem::take(&mut self.focus_terminal);
-        let (size, dark) = (self.settings.console_font_size, self.settings.dark);
+        let look = Look::console(&self.settings);
         let options = self.monitor.clone();
         match self.shown_task(cmake) {
             Some(t) => {
                 t.term.set_log_options(&options);
-                let r = t.term.show(ui, size, dark);
+                let r = t.term.show(ui, &look);
                 note_terminal(ui, &r, focus);
             }
             None => {

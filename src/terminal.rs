@@ -2,6 +2,7 @@
 
 use crate::idf::{EimProgress, Family};
 use crate::monitor::{self, Log};
+use crate::settings::Settings;
 use egui::{Color32, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::borrow::Cow;
@@ -41,7 +42,7 @@ impl vt100::Callbacks for Replies {
 
 type Parser = vt100::Parser<Replies>;
 
-/// The name of the console font, registered in `ui::install_fonts`.
+/// The name of the console font, registered in `fonts::install`.
 pub const FONT: &str = "console";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -154,6 +155,43 @@ pub struct Terminal {
     /// The selection: (absolute line, column) of the start and the end.
     selection: Option<[(usize, u16); 2]>,
     scroll_rest: f32,
+}
+
+/// The background of the dark theme.
+const DARK_BACKGROUND: Color32 = Color32::from_rgb(0x16, 0x18, 0x1D);
+
+/// The font and the colors of a console.
+pub struct Look {
+    pub font: FontId,
+    pub background: Color32,
+    /// Bright texts on a dark background.
+    dark: bool,
+}
+
+impl Look {
+    /// Build tasks, the serial monitor and Git.
+    pub fn console(s: &Settings) -> Self {
+        Self {
+            font: FontId::new(s.console_font_size, egui::FontFamily::Name(FONT.into())),
+            background: if s.dark { DARK_BACKGROUND } else { Color32::from_rgb(0xFB, 0xFB, 0xFC) },
+            dark: s.dark,
+        }
+    }
+
+    /// The “Terminal” and “AI” tabs.
+    pub fn terminal(s: &Settings) -> Self {
+        let theme = Self::console(s);
+        Self {
+            font: FontId::new(s.terminal.font_size, egui::FontFamily::Name(crate::fonts::TERMINAL.into())),
+            background: s.terminal.background.map_or(theme.background, Color32::from_gray),
+            // The chosen background is always dark.
+            dark: theme.dark || s.terminal.background.is_some(),
+        }
+    }
+
+    pub fn text(&self) -> Color32 {
+        if self.dark { Color32::from_rgb(0xD4, 0xD7, 0xDD) } else { Color32::from_rgb(0x24, 0x29, 0x2F) }
+    }
 }
 
 fn nz(v: u16) -> NonZeroU16 {
@@ -475,8 +513,8 @@ impl Terminal {
         Some(out.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n"))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, font_size: f32, dark: bool) -> egui::Response {
-        let font = FontId::new(font_size, egui::FontFamily::Name(FONT.into()));
+    pub fn show(&mut self, ui: &mut Ui, look: &Look) -> egui::Response {
+        let (font, dark) = (look.font.clone(), look.dark);
         let (cw, ch) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
         let (_, rect) = ui.allocate_space(ui.available_size());
         let id = ui.scope_id().with("terminal");
@@ -487,11 +525,7 @@ impl Terminal {
         if response.clicked() || response.drag_started() {
             response.request_focus();
         }
-        let (bg, fg) = if dark {
-            (Color32::from_rgb(0x16, 0x18, 0x1D), Color32::from_rgb(0xD4, 0xD7, 0xDD))
-        } else {
-            (Color32::from_rgb(0xFB, 0xFB, 0xFC), Color32::from_rgb(0x24, 0x29, 0x2F))
-        };
+        let (bg, fg) = (look.background, look.text());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, bg);
         let origin = rect.min + vec2(6.0, 4.0);
@@ -578,6 +612,11 @@ impl Terminal {
                 if let Some(dots) = braille_dots(&text) {
                     for (dx, dy) in dots {
                         painter.circle_filled(Pos2::new(x + cw * (0.3 + 0.4 * dx), y + ch * (0.2 + 0.2 * dy)), cw * 0.13, style.0);
+                    }
+                } else if let Some((alpha, parts)) = block_parts(&text) {
+                    let at = |px: f32, py: f32| Pos2::new(x + cw * px, y + ch * py);
+                    for [x0, y0, x1, y1] in parts {
+                        painter.rect_filled(Rect::from_min_max(at(*x0, *y0), at(*x1, *y1)), 0.0, style.0.gamma_multiply(alpha));
                     }
                 } else if !text.trim().is_empty() {
                     let text = if text.is_ascii() { text } else { ui.fonts_mut(|f| drawable(&text, |c| f.has_glyph(&font, c))) };
@@ -968,6 +1007,54 @@ fn braille_dots(text: &str) -> Option<impl Iterator<Item = (f32, f32)> + use<>> 
     Some(at.into_iter().enumerate().filter(move |(i, _)| bits >> i & 1 == 1).map(|(_, p)| p))
 }
 
+/// The rectangles of a block character (left, top, right, bottom, as parts of the cell) and their opacity. Drawn with a font, such
+/// characters would have gaps between them, so a picture made of them would have stripes.
+fn block_parts(text: &str) -> Option<(f32, &'static [[f32; 4]])> {
+    const UL: [f32; 4] = [0.0, 0.0, 0.5, 0.5];
+    const UR: [f32; 4] = [0.5, 0.0, 1.0, 0.5];
+    const LL: [f32; 4] = [0.0, 0.5, 0.5, 1.0];
+    const LR: [f32; 4] = [0.5, 0.5, 1.0, 1.0];
+    const FULL: &[[f32; 4]] = &[[0.0, 0.0, 1.0, 1.0]];
+    let mut it = text.chars();
+    let c = it.next().filter(|_| it.next().is_none())?;
+    let parts: &[[f32; 4]] = match c {
+        '▀' => &[[0.0, 0.0, 1.0, 0.5]],
+        '▁' => &[[0.0, 0.875, 1.0, 1.0]],
+        '▂' => &[[0.0, 0.75, 1.0, 1.0]],
+        '▃' => &[[0.0, 0.625, 1.0, 1.0]],
+        '▄' => &[[0.0, 0.5, 1.0, 1.0]],
+        '▅' => &[[0.0, 0.375, 1.0, 1.0]],
+        '▆' => &[[0.0, 0.25, 1.0, 1.0]],
+        '▇' => &[[0.0, 0.125, 1.0, 1.0]],
+        '█' => FULL,
+        '▉' => &[[0.0, 0.0, 0.875, 1.0]],
+        '▊' => &[[0.0, 0.0, 0.75, 1.0]],
+        '▋' => &[[0.0, 0.0, 0.625, 1.0]],
+        '▌' => &[[0.0, 0.0, 0.5, 1.0]],
+        '▍' => &[[0.0, 0.0, 0.375, 1.0]],
+        '▎' => &[[0.0, 0.0, 0.25, 1.0]],
+        '▏' => &[[0.0, 0.0, 0.125, 1.0]],
+        '▐' => &[[0.5, 0.0, 1.0, 1.0]],
+        '░' => return Some((0.25, FULL)),
+        '▒' => return Some((0.5, FULL)),
+        '▓' => return Some((0.75, FULL)),
+        '▔' => &[[0.0, 0.0, 1.0, 0.125]],
+        '▕' => &[[0.875, 0.0, 1.0, 1.0]],
+        '▖' => &[LL],
+        '▗' => &[LR],
+        '▘' => &[UL],
+        '▙' => &[UL, LL, LR],
+        '▚' => &[UL, LR],
+        '▛' => &[UL, UR, LL],
+        '▜' => &[UL, UR, LR],
+        '▝' => &[UR],
+        '▞' => &[UR, LL],
+        '▟' => &[UR, LL, LR],
+        _ => return None,
+    };
+    Some((1.0, parts))
+}
+
 /// The text without characters missing from the fonts. Claude Code draws its activity indicator with asterisks of various shapes.
 fn drawable(text: &str, mut has: impl FnMut(char) -> bool) -> String {
     let stand_in = |c| match c {
@@ -1030,6 +1117,17 @@ mod tests {
         assert_eq!(p.message, "expected ';'");
         assert_eq!(parse_problem("a.c:3: warning: x", &root).unwrap().line, 3);
         assert!(parse_problem("ninja: error: loading", &root).is_none());
+    }
+
+    #[test]
+    fn block_characters_are_drawn_without_a_font() {
+        // All of them, and nothing else.
+        for c in '\u{2570}'..='\u{25AF}' {
+            let parts = block_parts(&c.to_string());
+            assert_eq!(parts.is_some(), ('\u{2580}'..='\u{259F}').contains(&c), "{c}");
+            assert!(parts.is_none_or(|(_, p)| p.iter().all(|[l, t, r, b]| l < r && t < b && *r <= 1.0 && *b <= 1.0)), "{c}");
+        }
+        assert!(block_parts("").is_none() && block_parts("██").is_none());
     }
 
     #[test]

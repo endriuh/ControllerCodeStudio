@@ -3,8 +3,10 @@
 use crate::editor;
 use crate::highlight::{BRACES, Colors, Kind, Lang, Paint};
 use crate::naming::Case;
+use crate::fonts::{self, Font};
 use crate::settings::Settings;
 use crate::shortcuts::{Chord, Command, Group};
+use crate::terminal::Look;
 use egui::{Button, ComboBox, Event, FontId, Frame, Grid, Key, RichText, ScrollArea, Slider, Ui, vec2};
 
 /// The width of the code preview next to the options.
@@ -220,6 +222,56 @@ pub fn warnings(ui: &mut Ui, s: &mut Settings) {
         ] {
             ui.checkbox(on, label);
         }
+    });
+}
+
+/// The brightest background of the terminal to choose, a medium gray; the darkest one is black.
+const BRIGHTEST: f32 = 128.0;
+
+/// The font, its size and the background of the “Terminal” and “AI” tabs.
+pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
+    ui.weak(tr!("terminal.settings_hint"));
+    ui.add_space(8.0);
+    let now = Look::terminal(s).background;
+    let t = &mut s.terminal;
+    Grid::new("terminal").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
+        let l = ui.label(tr!("terminal.font"));
+        ComboBox::from_id_salt("terminal-font")
+            .width(260.0)
+            .selected_text(&t.font.name)
+            .show_ui(ui, |ui| {
+                for f in fonts {
+                    ui.selectable_value(&mut t.font, f.clone(), &f.name);
+                }
+            })
+            .response
+            .labelled_by(l.id);
+        ui.end_row();
+        let l = ui.label(tr!("terminal.font_size"));
+        ui.add(Slider::new(&mut t.font_size, 7.0..=24.0).integer()).labelled_by(l.id);
+        ui.end_row();
+        let l = ui.label(tr!("terminal.background"));
+        ui.horizontal(|ui| {
+            ui.label(tr!("terminal.gray"));
+            let gray = t.background.unwrap_or(now.g()).min(BRIGHTEST as u8);
+            let mut black = (100.0 - f32::from(gray) / BRIGHTEST * 100.0).round();
+            if ui.add(Slider::new(&mut black, 0.0..=100.0).integer().suffix("%")).labelled_by(l.id).changed() {
+                t.background = Some(((100.0 - black) / 100.0 * BRIGHTEST).round() as u8);
+            }
+            ui.label(tr!("terminal.black"));
+            if t.background.is_some() && ui.small_button(tr!("settings.reset")).clicked() {
+                t.background = None;
+            }
+        });
+        ui.end_row();
+    });
+    ui.add_space(10.0);
+    let look = Look::terminal(s);
+    let font = FontId::new(look.font.size, egui::FontFamily::Name(fonts::PREVIEW.into()));
+    Frame::new().fill(look.background).stroke(ui.visuals().widgets.noninteractive.bg_stroke).inner_margin(10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        const SAMPLE: &str = "$ idf.py build\n[1/12] Building C object main.c.obj\n0123456789  0O 1lI  {}[]()  ąćęłńóśźż";
+        ui.add(egui::Label::new(RichText::new(SAMPLE).font(font).color(look.text())).extend());
     });
 }
 

@@ -21,6 +21,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "shell-words",
+ "skrifa",
  "tempfile",
  "ureq",
  "vt100",

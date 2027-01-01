@@ -3200,6 +3200,59 @@ fn ai_tab_starts_and_stops_the_assistant() {
     assert!(h.state().ai.is_none() && h.state().toasts.iter().any(|t| t.text.contains("/no/such/program")));
 }
 
+/// The font and the background of the “Terminal” and “AI” tabs; the other consoles keep their own look.
+#[cfg(unix)]
+#[test]
+fn terminal_settings_change_the_font_and_background() {
+    use controller_code_studio::{ai::Agent, settings::Settings, terminal::Look};
+    use egui::accesskit::Role;
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let agent = t.path().join("agent");
+    std::fs::write(&agent, "#!/bin/sh\nprintf '\\033[91m ▐▛███▛█\\n▝▜██████▀\\n ▝▝   ▝▝\\033[0m ready ✻\\n'\nread -r line\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = t.path().join("cfg");
+    let mut h = harness(&cfg);
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().settings.ai.options_mut(Agent::Claude).command = agent.display().to_string();
+    assert_eq!(h.state().settings.terminal.font.name, "DejaVu Sans Mono");
+    h.state_mut().open_tab(Tab::Ai);
+    h.state_mut().start_ai();
+    wait(&mut h, "start", 10, |h| h.state().ai.as_ref().is_some_and(|c| c.term.text().contains("ready")));
+    shot(&mut h, "terminal-blocks");
+    let console = Look::console(&h.state().settings).background;
+
+    h.state_mut().settings_dialog();
+    h.run_steps(3);
+    let item = |h: &H, name: &str| h.query_all_by_label(name).map(|n| n.rect()).find(|r| r.left() < 200.0 && r.top() > 150.0).unwrap();
+    assert!(item(&h, "Shortcuts").bottom() <= item(&h, "Terminal").top() && item(&h, "Terminal").bottom() <= item(&h, "AI").top());
+    h.query_all_by_label("Terminal").find(|n| n.rect().left() < 200.0).unwrap().click();
+    wait(&mut h, "fonts", 20, |h| !h.state().fonts.is_empty());
+    h.run_steps(3);
+    shot(&mut h, "settings-terminal");
+    h.query_all_by_role(Role::ComboBox).last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("JetBrains Mono NL Light").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label("JetBrains Mono NL Light").click();
+    h.run_steps(3);
+    let slider = h.query_all_by_role(Role::Slider).last().unwrap().rect();
+    // From the gray on the left to black at the right end.
+    h.drag_at(slider.center());
+    h.run_steps(2);
+    h.drop_at(slider.right_center() + egui::vec2(20.0, 0.0));
+    h.run_steps(3);
+    shot(&mut h, "settings-terminal-black");
+    save_settings(&mut h);
+    let saved = Settings::load(&cfg);
+    assert_eq!((saved.terminal.font.name.as_str(), saved.terminal.background), ("JetBrains Mono NL Light", Some(0)));
+    assert_eq!(Look::terminal(&saved).background, egui::Color32::BLACK);
+    assert_eq!(Look::console(&saved).background, console);
+    shot(&mut h, "terminal-black");
+}
+
 #[test]
 fn ai_settings_choose_the_assistant() {
     use controller_code_studio::ai::Agent;

@@ -981,7 +981,7 @@ impl App {
                 let focus = std::mem::take(&mut self.focus_terminal);
                 match &mut self.git.term {
                     Some(t) => {
-                        let r = t.show(ui, self.settings.console_font_size, dark);
+                        let r = t.show(ui, &crate::terminal::Look::console(&self.settings));
                         crate::ui::note_terminal(ui, &r, focus);
                     }
                     None => {

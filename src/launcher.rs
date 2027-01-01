@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "ControllerCodeStudio.desktop";
 const NAME: &str = "ControllerCodeStudio";
+/// The name under the desktop icon, where there is little room.
+const SHORT_NAME: &str = "CCStudio";
 
 /// The kind of the running program.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +21,16 @@ pub enum Package {
 pub enum Place {
     Desktop,
     Menu,
+}
+
+impl Place {
+    /// The visible name of the shortcut.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Desktop => SHORT_NAME,
+            Self::Menu => NAME,
+        }
+    }
 }
 
 impl Package {
@@ -60,7 +72,7 @@ impl Package {
     }
 
     /// The content of the `.desktop` file.
-    pub fn desktop_entry(&self) -> String {
+    pub fn desktop_entry(&self, place: Place) -> String {
         let (exec, icon, extra) = match self {
             Self::Plain(p) | Self::AppImage(p) => (format!("{} %f", quoted(p)), NAME, format!("X-CCS-Path={}\n", p.display())),
             // `@@` makes the indicated file available inside the sandbox.
@@ -69,12 +81,12 @@ impl Package {
             }
         };
         format!(
-            "[Desktop Entry]\nType=Application\nVersion=1.0\nName={NAME}\n\
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\n\
              Comment=Development environment for microcontrollers\n\
              Comment[pl]=Środowisko programistyczne dla mikrokontrolerów\n\
              Exec={exec}\nIcon={icon}\nTerminal=false\n\
              Categories=Development;IDE;\nMimeType={};\nStartupWMClass={NAME}\n{extra}",
-            assoc::MIME
+            place.name(), assoc::MIME
         )
     }
 
@@ -169,7 +181,7 @@ pub fn create(place: Place) -> Result<Created, String> {
             Place::Desktop => desktop()?,
             Place::Menu => dirs::data_dir().unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs"),
         };
-        return windows(&dir, &package);
+        return windows(&dir, &package, place);
     }
     let data = dirs::data_dir().unwrap_or_default();
     let dir = match place {
@@ -204,7 +216,7 @@ fn write_entry(dir: &Path, package: &Package, place: Place) -> std::io::Result<P
         _ => FILE.into(),
     });
     std::fs::create_dir_all(dir)?;
-    std::fs::write(&file, package.desktop_entry())?;
+    std::fs::write(&file, package.desktop_entry(place))?;
     #[cfg(unix)]
     if place == Place::Desktop {
         use std::os::unix::fs::PermissionsExt;
@@ -215,9 +227,10 @@ fn write_entry(dir: &Path, package: &Package, place: Place) -> std::io::Result<P
     Ok(file)
 }
 
-fn windows(dir: &Path, package: &Package) -> Result<Created, String> {
+fn windows(dir: &Path, package: &Package, place: Place) -> Result<Created, String> {
     let Package::Plain(exe) = package else { return Err(tr!("launcher.no_program").into()) };
-    let file = dir.join(format!("{NAME}.lnk"));
+    // Windows shows the file name under the icon.
+    let file = dir.join(format!("{}.lnk", place.name()));
     // A single quote in PowerShell text is written twice.
     let text = |p: &Path| p.to_string_lossy().replace('\'', "''");
     let script = format!(
@@ -308,7 +321,11 @@ mod tests {
         ] {
             let file = write_entry(&t.path().join("Desktop"), &p, Place::Desktop).unwrap();
             assert!(file.ends_with(name));
-            assert!(std::fs::read_to_string(&file).unwrap().contains(exec), "{p:?}");
+            let entry = std::fs::read_to_string(&file).unwrap();
+            assert!(entry.contains(exec), "{p:?}");
+            // Only the desktop icon has the short name. The window class must stay the same.
+            assert!(entry.contains("\nName=CCStudio\n") && entry.contains("\nStartupWMClass=ControllerCodeStudio\n"));
+            assert!(p.desktop_entry(Place::Menu).contains("\nName=ControllerCodeStudio\n"));
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

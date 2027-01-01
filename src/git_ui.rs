@@ -200,7 +200,7 @@ impl Default for State {
 }
 
 impl State {
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.term.as_ref().is_some_and(Terminal::running)
     }
 }

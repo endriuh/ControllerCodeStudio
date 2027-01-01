@@ -35,6 +35,7 @@ pub mod probe;
 pub mod project;
 pub mod recent;
 pub mod registers;
+pub mod rename_project;
 pub mod settings;
 mod settings_pages;
 pub mod shortcuts;

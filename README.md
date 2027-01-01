@@ -9,6 +9,8 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   a project from any ESP-IDF example; opening existing ESP-IDF directories.
 - **Import** – a project from CLion, Visual Studio Code, Eclipse or PlatformIO is copied to a new directory, without the build
   results and settings of that program. <br>Code from outside ESP-IDF goes to `main`, and the CMake files are created anew.
+- **Renaming a project** – File → Rename project changes the name in the project files, the project folder and the paths to it. <br>The files
+  with the name are listed first, so you can exclude some of them.
 - **ESP-IDF** – downloading a chosen version through EIM (ESP-IDF Installation Manager) or pointing to your own
   `espressif` directory. The program sets the environment variables itself.
 - **Chips** – the list comes from the chosen ESP-IDF version, so it covers the whole ESP32 family (S2, S3, C2, C3, C5, C6,

@@ -1351,6 +1351,47 @@ fn import_with_dialog(h: &mut H, from: &Path, parent: &Path) {
     wait(h, "import", 10, |h| h.state().project.is_some());
 }
 
+#[test]
+fn project_is_renamed_from_the_menu() {
+    use controller_code_studio::dialogs::Dialog;
+    let t = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(t.path()).unwrap();
+    let (old, new) = (root.join("sample"), root.join("sample2"));
+    sample(&old);
+    std::fs::write(old.join("README.md"), "# sample\n").unwrap();
+    let mut h = harness(&root.join("cfg"));
+    h.step();
+    assert!(h.state_mut().open_project(&old));
+    let color = old.join("sample.ccsproj");
+    h.state_mut().settings.icon_colors.insert(color, [1, 2, 3]);
+    h.run_steps(3);
+    h.get_by_label("File").click();
+    h.run_steps(3);
+    let (import, rename) = (h.get_by_label_contains("Import project…").rect(), h.get_by_label_contains("Rename project…").rect());
+    assert!(rename.top() >= import.bottom() && rename.top() - import.bottom() < import.height(), "{import:?} {rename:?}");
+    shot(&mut h, "rename-project-menu");
+    h.get_by_label_contains("Rename project…").click();
+    wait(&mut h, "file list", 10, |h| matches!(&h.state().dialog, Some(Dialog::RenameProject(w)) if w.found.is_some()));
+    h.run_steps(3);
+    // The old name is ready in the field, and typing adds to its end.
+    assert!(h.query_by_label_contains("README.md  (1)").is_some());
+    h.event(egui::Event::Text("2".into()));
+    h.run_steps(3);
+    assert!(matches!(&h.state().dialog, Some(Dialog::RenameProject(w)) if w.name == "sample2"));
+    shot(&mut h, "rename-project");
+    h.get_by_label("Rename").click();
+    wait(&mut h, "renaming", 10, |h| h.state().project.is_some() && h.state().dialog.is_none());
+    h.run_steps(3);
+    let a = h.state();
+    assert_eq!(a.project.as_ref().unwrap().file, new.join("sample2.ccsproj"));
+    assert!(!old.exists() && a.docs[0].path == new.join("main/main.c"));
+    assert_eq!(read(new.join("CMakeLists.txt")), "project(sample2)\n");
+    assert_eq!(read(new.join("README.md")), "# sample2\n");
+    let saved = controller_code_studio::settings::Settings::load(&root.join("cfg"));
+    assert_eq!(saved.recent.iter().map(|r| (r.name.as_str(), r.path.clone())).collect::<Vec<_>>(), [("sample2", new.join("sample2.ccsproj"))]);
+    assert_eq!(saved.icon_colors.keys().collect::<Vec<_>>(), [&new.join("sample2.ccsproj")]);
+}
+
 /// Without a real ESP-IDF: a substitute installation does not start the configuration.
 #[test]
 fn import_opens_new_project() {
@@ -1386,6 +1427,35 @@ fn idf_imported_project_builds() {
         h.state().task.as_ref().is_some_and(|t| t.kind == TaskKind::Build && t.term.exit_code().is_some())
     });
     assert!(h.state().dir().join("build/fresh.bin").is_file(), "{}", h.state().task.as_ref().unwrap().term.text());
+}
+
+/// The configuration runs again by itself, and the old directory does not come back.
+#[test]
+#[ignore = "requires ESP-IDF"]
+fn idf_renamed_project_builds() {
+    use controller_code_studio::dialogs::Dialog;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    create_with_wizard(&mut h, t.path(), "before", "Empty C project");
+    wait(&mut h, "analysis database", 30, |h| h.state().dir().join("build/.ccs").is_dir());
+    h.state_mut().rename_project_dialog();
+    wait(&mut h, "file list", 10, |h| matches!(&h.state().dialog, Some(Dialog::RenameProject(w)) if w.found.is_some()));
+    if let Some(Dialog::RenameProject(w)) = &mut h.state_mut().dialog {
+        w.name = "after".into();
+    }
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    wait(&mut h, "renaming", 30, |h| h.state().project.is_some() && h.state().dialog.is_none());
+    assert!(!h.state().dir().join("build/CMakeCache.txt").exists());
+    wait(&mut h, "configuration", 90, |h| h.state().configured() && !h.state().task_running());
+    wait(&mut h, "clangd", 30, |h| h.state().lsp.is_some());
+    h.key_press(Key::F7);
+    h.run_steps(2);
+    wait(&mut h, "build", 400, |h| {
+        h.state().task.as_ref().is_some_and(|t| t.kind == TaskKind::Build && t.term.exit_code().is_some())
+    });
+    assert!(h.state().dir().join("build/after.bin").is_file(), "{}", h.state().task.as_ref().unwrap().term.text());
+    assert!(!t.path().join("before").exists());
 }
 
 /// Creates a project through the wizard window and waits for working code analysis.

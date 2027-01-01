@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 pub enum Dialog {
     NewProject(NewProject),
     Import(Box<Import>),
+    RenameProject(Box<crate::rename_project::Window>),
     Idf(IdfManager),
     Settings(Box<SettingsWindow>),
     Project(Box<Project>),
@@ -247,6 +248,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             next = match d {
                 Dialog::NewProject(n) => new_project(app, ui, n),
                 Dialog::Import(n) => import(app, ui, n),
+                Dialog::RenameProject(w) => crate::rename_project::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::RenameProject(w))),
                 Dialog::Idf(m) => idf_manager(app, ui, m),
                 Dialog::Settings(s) => settings(app, ui, s),
                 Dialog::Project(p) => project_settings(app, ui, p),

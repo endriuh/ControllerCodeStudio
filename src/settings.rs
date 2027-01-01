@@ -181,6 +181,29 @@ impl Settings {
         );
         self.recent.truncate(MAX_RECENT);
     }
+
+    /// Corrects the paths after renaming the project with the `.ccsproj` file `old`.
+    pub fn project_moved(&mut self, old: &Path, new: &crate::project::Project) {
+        let from = old.parent().unwrap_or(Path::new("."));
+        let fix = |p: &mut PathBuf| {
+            if p == old {
+                p.clone_from(&new.file);
+            } else {
+                crate::rename_project::rebase(p, from, new.dir());
+            }
+        };
+        self.recent.iter_mut().filter(|r| r.path == old).for_each(|r| r.name.clone_from(&new.name));
+        self.recent.iter_mut().for_each(|r| fix(&mut r.path));
+        self.icon_colors = std::mem::take(&mut self.icon_colors)
+            .into_iter()
+            .map(|(mut path, color)| {
+                fix(&mut path);
+                (path, color)
+            })
+            .collect();
+        self.idf_roots.iter_mut().chain(&mut self.default_idf).chain(&mut self.default_esp8266).for_each(fix);
+        fix(&mut self.projects_dir);
+    }
 }
 
 /// Saving through a temporary file and `rename`, so that a crash while saving does not destroy the file. Symbolic links and the

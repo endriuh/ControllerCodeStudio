@@ -256,7 +256,7 @@ pub(crate) fn project_name(cmake: &str) -> Option<String> {
 }
 
 /// The byte range of the name in the `project(name ...)` call of a CMake file (skipping comments).
-fn project_call(cmake: &str) -> Option<std::ops::Range<usize>> {
+pub(crate) fn project_call(cmake: &str) -> Option<std::ops::Range<usize>> {
     let mut pos = 0;
     for line in cmake.split_inclusive('\n') {
         let start = pos;

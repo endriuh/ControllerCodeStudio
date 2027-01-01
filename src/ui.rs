@@ -530,6 +530,9 @@ impl App {
                 if item(ui, true, tr!("menu.import_project"), "") {
                     self.import_dialog();
                 }
+                if item(ui, true, tr!("menu.rename_project"), "") {
+                    self.rename_project_dialog();
+                }
                 // The first project is the open one, so a list with nothing else would be an empty menu.
                 ui.add_enabled_ui(self.settings.recent.len() > 1, |ui| {
                     ui.menu_button(tr!("menu.recent"), |ui| {

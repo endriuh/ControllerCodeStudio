@@ -104,6 +104,10 @@ pub enum Msg {
     Examples(PathBuf, Vec<PathBuf>),
     ImportPlan(PathBuf, Result<Plan, String>),
     Imported(Result<Project, String>),
+    /// The `.ccsproj` file and the project files that contain the project name.
+    ProjectMentions(PathBuf, Vec<crate::rename_project::Found>),
+    /// The `.ccsproj` file from before renaming the project and the result.
+    ProjectRenamed(PathBuf, Result<crate::rename_project::Renamed, String>),
     Picked(Pick, PathBuf),
     Search(u64, Vec<Location>),
     Headers(PathBuf, Vec<(String, Vec<String>)>),
@@ -374,7 +378,7 @@ pub struct App {
     db_mtime: Option<SystemTime>,
     /// The modification time of `sdkconfig.h` for which clangd knows the `CONFIG_…` options.
     config_mtime: Option<SystemTime>,
-    db_busy: bool,
+    pub(crate) db_busy: bool,
     configure_on_env: bool,
     last_poll: Instant,
     pub(crate) project_dirty: bool,
@@ -2867,6 +2871,14 @@ impl App {
                 (Ok(p), _) => self.toast(tr!("import.done", path = p.dir().display()), false),
                 (Err(e), _) => self.toast(e, true),
             },
+            Msg::ProjectMentions(file, found) => {
+                if let Some(Dialog::RenameProject(w)) = &mut self.dialog
+                    && w.file == file
+                {
+                    w.found = Some(found);
+                }
+            }
+            Msg::ProjectRenamed(old, r) => self.project_renamed(&old, r),
             Msg::Launcher(Ok(c)) => {
                 let file = c.file.display();
                 self.toast(if c.new { tr!("launcher.created", file) } else { tr!("launcher.exists", file) }, false);

@@ -27,6 +27,8 @@ const TREE_INDENT: f32 = 14.0;
 const TOOLBAR_BACK: f32 = 15.0;
 /// The side of the square ✖ on a tab.
 const CLOSE_SIZE: f32 = 18.0;
+/// The space next to the text of the widest tab of the bottom panel.
+const TAB_SIDE: f32 = 12.0;
 /// The background of the main buttons.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x6B, 0x40);
 /// The background of buttons that delete something irreversibly.
@@ -1333,7 +1335,7 @@ impl App {
                             content.push_right(Icon::LOCK.mark_atom(ui.visuals().text_color()));
                         }
                         content.push_right(t);
-                        let (r, on_cross) = closable_tab(ui, i == self.active, content, 6.0, false, d.dirty() && !d.readonly);
+                        let (r, on_cross) = closable_tab(ui, i == self.active, content, 6.0, egui::Vec2::ZERO, false, d.dirty() && !d.readonly);
                         let r = if on_cross {
                             r.on_hover_text(tr!("editor.close_tab"))
                         } else {
@@ -1533,33 +1535,33 @@ impl App {
                     (Tab::Ai, "AI".into()),
                 ];
                 tabs.retain(|(t, _)| self.tab_open(*t));
-                // When the tabs do not fit next to the console buttons, only the selected one has room for ✖.
+                // The tabs are equally wide. When there is too little room next to the console buttons, only the selected one has room for ✖.
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
                 let s = ui.spacing();
-                let extra = 2.0 * s.button_padding.x + CLOSE_SIZE + s.icon_spacing + s.item_spacing.x;
-                // “Save log” also has an icon.
-                let (first, icon) = if self.tab == Tab::Problems { (tr!("monitor.save"), 15.0) } else { (tr!("console.abort"), 0.0) };
-                let buttons = [width(first) + icon, width(tr!("console.clear"))].map(|w| w + 2.0 * old.button_padding.x + old.item_spacing.x);
-                let needed = tabs.iter().map(|(_, label)| width(label) + extra).sum::<f32>() + buttons.iter().sum::<f32>();
-                let tight = needed > ui.available_width();
+                let (gap, edges) = (s.item_spacing.x, 2.0 * s.button_padding.x);
+                let cross = CLOSE_SIZE + s.icon_spacing;
+                // The room for the buttons of any tab, so that the widths do not depend on the selected one. “Save log” also has an icon.
+                let button = |w: f32| w + 2.0 * old.button_padding.x + old.item_spacing.x;
+                let buttons = button(width(tr!("monitor.save")) + 15.0).max(button(width(tr!("console.abort")))) + button(width(tr!("console.clear")));
+                let labels: Vec<_> = tabs.iter().map(|(_, label)| width(label)).collect();
+                let widest = labels.iter().copied().fold(0.0, f32::max);
+                let room = ui.available_width() - buttons - gap * tabs.len() as f32;
+                let tight = (widest + edges + cross) * tabs.len() as f32 > room;
+                let needed = tabs.iter().zip(&labels).map(|((t, _), w)| w + edges + if !tight || self.tab == *t && *t != Tab::Build { cross } else { 0.0 });
+                let tab_width = even_width(needed.collect(), room).min(widest + cross + 2.0 * TAB_SIDE).floor();
+                let size = vec2(tab_width, CLOSE_SIZE + 2.0 * ui.spacing().button_padding.y);
                 for (t, label) in tabs {
                     let active = self.tab == t;
+                    // The console has no ✖.
                     let r = if t == Tab::Build {
-                        // The console has no ✖ but takes as much space as the tabs with one; the text is in the middle.
-                        let height = CLOSE_SIZE + 2.0 * ui.spacing().button_padding.y;
-                        ui.scope(|ui| {
-                            let s = ui.spacing_mut();
-                            s.button_padding.x += (CLOSE_SIZE + s.icon_spacing) / 2.0;
-                            ui.add(Button::selectable(active, label).min_size(vec2(0.0, height)))
-                        })
-                        .inner
+                        ui.add(Button::selectable(active, label).min_size(size))
                     } else {
                         let (r, on_cross) = if tight && !active {
-                            let height = CLOSE_SIZE + 2.0 * ui.spacing().button_padding.y;
-                            (ui.add(Button::selectable(false, label).min_size(vec2(0.0, height))), false)
+                            (ui.add(Button::selectable(false, label).min_size(size)), false)
                         } else {
-                            closable_tab(ui, active, label, 0.0, active, false)
+                            // The text is in the middle of the place left by ✖, which is at the right edge.
+                            closable_tab(ui, active, (Atom::grow(), label, Atom::grow()), 0.0, size, active, false)
                         };
                         let r = if on_cross { r.on_hover_text(tr!("editor.close_tab")) } else { r };
                         if closes_tab(&r, on_cross) {
@@ -2103,12 +2105,12 @@ fn tree_button(ui: &mut Ui, active: bool, open: Option<bool>, icon: Icon, name: 
 
 /// A tab with ✖ visible under the pointer, and with `pinned` always. `gap` is additional spacing before ✖. An unsaved file has a dot in
 /// place of ✖, so the tab does not change its width. Also returns whether the pointer is over ✖.
-fn closable_tab<'a>(ui: &mut Ui, active: bool, content: impl egui::IntoAtoms<'a>, gap: f32, pinned: bool, unsaved: bool) -> (egui::Response, bool) {
+fn closable_tab<'a>(ui: &mut Ui, active: bool, content: impl egui::IntoAtoms<'a>, gap: f32, min: egui::Vec2, pinned: bool, unsaved: bool) -> (egui::Response, bool) {
     // The place for ✖ is always taken, so that the tabs do not change their width under the pointer.
     let slot = egui::IdSalt::new("close");
     let mut atoms = content.into_atoms();
     atoms.push_right(Atom::custom(slot, vec2(CLOSE_SIZE + gap, CLOSE_SIZE)));
-    let tab = Button::selectable(active, atoms).atom_ui(ui);
+    let tab = Button::selectable(active, atoms).min_size(min).atom_ui(ui);
     let cross = tab.rect(slot);
     let r = tab.response;
     // ✖ is a part of the tab, so under the pointer it is highlighted together with it.
@@ -2119,6 +2121,19 @@ fn closable_tab<'a>(ui: &mut Ui, active: bool, content: impl egui::IntoAtoms<'a>
     }
     let on_cross = cross.filter(|_| shown).is_some_and(|slot| close_cross(ui, slot, &r));
     (r, on_cross)
+}
+
+/// The common width of tabs filling `room`. Tabs that need more (`needed`) get what they need, and the others share the rest.
+fn even_width(mut needed: Vec<f32>, mut room: f32) -> f32 {
+    needed.sort_unstable_by(f32::total_cmp);
+    while let Some(widest) = needed.pop() {
+        let share = room / (needed.len() + 1) as f32;
+        if widest <= share {
+            return share;
+        }
+        room -= widest;
+    }
+    0.0
 }
 
 /// A tab is closed by ✖ or by the middle mouse button.
@@ -2230,7 +2245,7 @@ fn names_width<'a>(ui: &Ui, list: impl Iterator<Item = &'a Location>) -> f32 {
 /// Two columns: the file name with the text width `width`, with the full path in the tooltip, and the code from that line.
 fn symbol_list(ui: &mut Ui, list: &[Location], width: f32, go: &mut Option<Location>) {
     const GAP: f32 = 24.0;
-    // The code starts more or less under the end of the “Symbols” tab button.
+    // With short names the code always starts in the same place, regardless of the width of the tabs.
     const MIN: f32 = 330.0;
     for l in list {
         let r = row_button(ui, |ui| {
@@ -2260,6 +2275,14 @@ pub(crate) fn ago(time: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_share_the_room_evenly() {
+        assert_eq!(even_width(vec![50.0, 80.0, 60.0], 300.0), 100.0);
+        // The widest one does not fit in an equal share, so the others get less.
+        assert_eq!(even_width(vec![50.0, 120.0, 60.0], 300.0), 90.0);
+        assert_eq!(even_width(vec![], 300.0), 0.0);
+    }
 
     #[test]
     fn window_is_centered_with_its_frame() {

@@ -2634,8 +2634,8 @@ fn symbol_lists_collapse() {
     let panel = h.get_by_label_contains("Definitions (1)").rect().bottom();
     let left = |h: &H, code: &str| h.get_all_by_label(code).map(|n| n.rect()).find(|r| r.top() > panel).unwrap().left();
     assert_eq!(left(&h, "void led_set(int on)"), left(&h, "void led_set(int on);"));
-    let tab = h.get_by_label("Problems").rect().right();
-    assert!((left(&h, "void led_set(int on);") - tab).abs() < 40.0);
+    let edge = h.get_by_label("Console").rect().left();
+    assert!((left(&h, "void led_set(int on);") - edge - 330.0).abs() < 20.0);
     let full = p.join("main/led.h").display().to_string();
     assert_eq!(h.query_all_by_label(&full).count(), 1);
     h.get_by_label("led.h:1234").hover();
@@ -3048,7 +3048,7 @@ fn panel_tabs_close_and_reopen() {
     shot(&mut h, "panel-tabs");
     let rows: Vec<_> = ["Console", "CMake", "Terminal", "Problems", "Symbols"].map(|n| h.get_by_label(n).rect()).into();
     assert!(rows.iter().all(|r| (r.top(), r.bottom()) == (rows[0].top(), rows[0].bottom())), "{rows:?}");
-    assert!(rows[0].width() >= rows[2].width() - 6.0, "the console is not clearly narrower: {rows:?}");
+    assert!(rows.iter().all(|r| (r.width() - rows[0].width()).abs() < 1.0), "equal widths: {rows:?}");
     // All tabs, also with the number of errors, fit next to the console buttons.
     #[cfg(unix)]
     {
@@ -3148,6 +3148,8 @@ fn ai_tab_starts_and_stops_the_assistant() {
     wait(&mut h, "environment", 60, |h| !h.state().env_loading);
     h.run_steps(3);
     shot(&mut h, "ai-stopped");
+    let widths = ["Console", "CMake", "Terminal", "Problems", "Symbols", "AI"].map(|n| h.get_by_label(n).rect().width());
+    assert!(widths.iter().all(|w| (w - widths[0]).abs() < 1.0), "{widths:?}");
 
     // A narrow console wraps the long command line.
     let text = |h: &H| h.state().ai.as_ref().map(|c| c.term.text().replace('\n', "")).unwrap_or_default();

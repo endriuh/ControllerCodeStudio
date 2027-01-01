@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// The width of the panel with buttons.
-const SIDE: f32 = 225.0;
+const SIDE: f32 = 160.0;
+/// The font size in the button of the permission list.
+const LIST_FONT: f32 = 11.0;
 /// Codex keeps conversations in a directory for each day; we look for the current one in this many of the newest ones.
 const CODEX_DAYS: usize = 31;
 
@@ -427,15 +429,15 @@ impl App {
         }
         ui.add_space(4.0);
         let label = ui.label(tr!("ai.permissions"));
-        if permission_list(ui, agent, self.settings.ai.options_mut(agent), label.id) {
+        if permission_list(ui, agent, self.settings.ai.options_mut(agent), label.id, Some(LIST_FONT)) {
             self.save_settings();
             self.focus_terminal = active;
         }
     }
 }
 
-/// A list of permissions; returns whether another one was chosen.
-fn permission_list(ui: &mut Ui, agent: Agent, options: &mut Options, label: egui::Id) -> bool {
+/// A list of permissions, with the font size of its button; returns whether another one was chosen.
+fn permission_list(ui: &mut Ui, agent: Agent, options: &mut Options, label: egui::Id, font: Option<f32>) -> bool {
     let now = options.permission(agent);
     let all = agent.permissions();
     let warn = ui.visuals().warn_fg_color;
@@ -446,8 +448,10 @@ fn permission_list(ui: &mut Ui, agent: Agent, options: &mut Options, label: egui
     let mut new = None;
     let combo = ComboBox::from_id_salt(("ai-permissions", agent.name())).width(ui.available_width().min(300.0)).truncate();
     combo
-        .selected_text(text(now))
+        .selected_text(font.map_or_else(|| text(now), |size| text(now).size(size)))
         .show_ui(ui, |ui| {
+            // The button may cut the name, but the list shows whole ones, also when they are wider than the button.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for p in all {
                 if ui.add(Button::selectable(p == now, text(p))).on_hover_text(p.args.join(" ")).clicked() && p != now {
                     new = Some(p.id);
@@ -481,7 +485,7 @@ pub fn page(ui: &mut Ui, s: &mut AiSettings) {
                 ui.end_row();
             }
             let l = ui.label(tr!("ai.permissions"));
-            permission_list(ui, agent, o, l.id);
+            permission_list(ui, agent, o, l.id, None);
             ui.end_row();
         });
         match o.argv(agent, &Session::Unknown) {

@@ -66,7 +66,8 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   A click opens a chart with all memory regions.
 - **Git** – the **Pull**, **Commit** and **Push** buttons on the toolbar, the “Git” menu and the “Git” submenu under the right mouse button in the file tree:
   branches, merge, rebase, tags, reset, stash, patches, history, comparing versions, blame, reverting changes, remote repositories and cloning. <br>The Git history shows the commits, the files of the chosen commit and their differences next to each other, and the lines between these parts can be dragged. <br>The “Commit” window shows the changed files, the message and both versions of a file side by side,
-  and the “Push” window shows the commits and their files. <br>The parts of both windows are resized by dragging the lines between them. <br>New files have to be selected by hand.
+  and the “Push” window shows the commits and their files. <br>The parts of both windows are resized by dragging the lines between them. <br>New files have to be selected by hand. <br>The line between both versions of a file can be dragged too. <br>The letter before a file name tells what happened to it: M – modified, A – added, D – deleted, ? – new and not tracked yet, ! – conflict.
+  <br>In the file tree modified files are blue and new ones are green until they are committed, and a collapsed folder with such files is blue.
   <br>Pull, Push, Fetch and Clone run in the “Git” tab
   of the bottom panel, where you can type a password. <br>The current branch is on the status bar, and a click opens the list of branches. <br>For files in a submodule the commands apply to the submodule. Requires the `git` program.
 - **Changes and conflicts in the editor** – a bar next to the line number marks lines added (green) and changed (blue) since the last commit,

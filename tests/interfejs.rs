@@ -4591,6 +4591,40 @@ fn git_commit_without_changes_shows_message() {
     assert!(h.query_by_label("Commit + Push…").is_some());
 }
 
+/// The file tree marks files that differ from the last commit, and collapsed folders with such files.
+#[test]
+fn git_changes_are_marked_in_tree() {
+    use controller_code_studio::git;
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    let (main, led, fresh) = (p.join("main/main.c"), p.join("main/led.c"), p.join("main/fresh.c"));
+    std::fs::write(&main, MAIN.replace("counter = 0", "counter = 8")).unwrap();
+    std::fs::write(&fresh, "int fresh;\n").unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    git_wait(&mut h, "marks", 6, |h| h.state().git.marks.of(&main, false).is_some());
+    let marks = |h: &H| [&main, &led, &fresh].map(|f| h.state().git.marks.of(f, false));
+    assert_eq!(marks(&h), [Some('M'), None, Some('?')]);
+    let dir = p.join("main");
+    assert_eq!([true, false].map(|inside| h.state().git.marks.of(&dir, inside)), [Some('M'), None]);
+    shot(&mut h, "git-tree-marks");
+    button(&mut h, "Light theme");
+    shot(&mut h, "git-tree-marks-light");
+    h.state_mut().expanded.remove(&dir);
+    h.run_steps(3);
+    shot(&mut h, "git-tree-marks-folder");
+
+    // Saving in the editor and a commit from outside are noticed without waiting for the next full reading.
+    h.state_mut().open_file(&led);
+    h.run_steps(3);
+    let i = h.state().active;
+    h.state_mut().docs[i].set_text("int led;\n".into());
+    h.state_mut().docs[i].save().unwrap();
+    wait(&mut h, "saved file", 6, |h| h.state().git.marks.of(&led, false) == Some('M'));
+    git::commit(&p, "all", &["main/main.c", "main/led.c", "main/fresh.c"].map(str::to_owned).into(), &Default::default()).unwrap();
+    wait(&mut h, "commit", 6, |h| marks(h) == [None; 3]);
+}
+
 /// The parts of the “Commit” window change their height, and of the “Push” window their width.
 #[test]
 fn git_window_parts_are_resized() {
@@ -4625,10 +4659,27 @@ fn git_window_parts_are_resized() {
     button(&mut h, "Commit");
     git_wait(&mut h, "differences", 6, |h| h.query_by_label("Differences: 3").is_some());
     shot(&mut h, "git-commit-parts");
-    for n in [1, 2] {
+    for n in [2, 3] {
         let by = drag(&mut h, n, egui::vec2(0.0, 50.0));
         assert!((by.y - 50.0).abs() < 2.0, "{n}: {by:?}");
     }
+    // The line between the versions makes one wider and the other narrower.
+    let sides = |h: &H| ["static int counter = 0;", "static int counter = 8;"].map(|l| h.get_by_label(l).rect().left());
+    let before = sides(&h);
+    for x in [-250.0, 400.0] {
+        let old = sides(&h);
+        let by = drag(&mut h, 1, egui::vec2(x, 0.0));
+        assert!((by.x - x).abs() < 2.0, "{by:?}");
+        let new = sides(&h);
+        assert!(new[0] == old[0] && (new[1] - old[1] - x).abs() < 2.0, "{old:?} {new:?}");
+        shot(&mut h, &format!("git-commit-sides-{x}"));
+    }
+    // Neither version disappears.
+    drag(&mut h, 1, egui::vec2(-3000.0, 0.0));
+    assert!(sides(&h)[1] > before[0] + 80.0);
+    shot(&mut h, "git-commit-sides-narrow");
+    h.state_mut().git.sizes.sides = 0.5;
+    h.run_steps(3);
     shot(&mut h, "git-commit-parts-moved");
     // Hidden lines, a new file and collapsed differences.
     assert!(h.query_by_label("int line_30;").is_none());

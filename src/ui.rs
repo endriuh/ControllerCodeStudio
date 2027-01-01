@@ -3,6 +3,7 @@
 use crate::app::{App, Msg, Pick, Tab, Task, TaskKind};
 use crate::dialogs::{self, Dialog};
 use crate::editor::{self, Action, Conflict, severity_color};
+use crate::git_ui;
 use crate::icons::Icon;
 use crate::idf::{self, Family};
 use crate::new_item::{self, Kind};
@@ -1171,9 +1172,13 @@ impl App {
                 (p == &path || (is_dir && !open && p.starts_with(&path)))
                     && d.iter().any(|d| d.severity == Severity::Error)
             });
+            // An expanded folder shows its changed files itself.
+            let change = self.git.marks.of(&path, is_dir && !open);
             let mut text = RichText::new(&name);
             if bad {
                 text = text.color(severity_color(Severity::Error, self.settings.dark));
+            } else if let Some(letter) = change {
+                text = text.color(git_ui::tree_color(ui, letter, active));
             } else if name == "build" || name.starts_with('.') {
                 text = text.weak();
             }
@@ -1183,6 +1188,11 @@ impl App {
                     tree_button(ui, active, is_dir.then_some(open), icon, text, egui::TextWrapMode::Extend)
                 })
                 .inner;
+            let r = match change {
+                Some(_) if is_dir => r.on_hover_text(tr!("git.folder_changed")),
+                Some(letter) => r.on_hover_text(git_ui::change_hint(letter)),
+                None => r,
+            };
             if r.clicked() {
                 if !is_dir {
                     self.open_file(&path);
@@ -1902,7 +1912,11 @@ impl App {
 
 /// The list of chip families in the menus of the start screen.
 fn family_buttons(ui: &mut Ui) -> Option<Family> {
-    let item = |f: &Family| Button::new(RichText::new(f.name()).size(16.0)).min_size(vec2(160.0, 32.0));
+    let chip = || Icon::CHIP.mark(16.0, Color32::WHITE).atom_size(vec2(16.0, 16.0));
+    let item = |f: &Family| {
+        let b = Button::new((chip(), RichText::new(f.name()).size(16.0))).image_tint_follows_text_color(true);
+        b.gap(8.0).min_size(vec2(160.0, 32.0))
+    };
     Family::ALL.into_iter().filter(|f| ui.add(item(f)).clicked()).last()
 }
 

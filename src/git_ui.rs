@@ -16,9 +16,52 @@ use egui::containers::menu::SubMenuButton;
 use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(crate) const GREEN: Color32 = Color32::from_rgb(0x4B, 0xA8, 0x58);
 pub(crate) const BLUE: Color32 = Color32::from_rgb(0x36, 0x94, 0xD8);
+
+/// Changes made by other programs in files that are not open are noticed after this time.
+const MARKS_EVERY: Duration = Duration::from_secs(10);
+
+/// Files of the project that differ from the last commit, for the file tree.
+#[derive(Default)]
+pub struct Marks {
+    /// The project directory the marks belong to.
+    dir: PathBuf,
+    /// The letters from `Change::letter`.
+    files: HashMap<PathBuf, char>,
+    /// Folders with changed files.
+    folders: HashMap<PathBuf, char>,
+    /// The state of the repository for which the files were last requested, and when.
+    seen: Option<(QuickState, Instant)>,
+    /// `git` is running.
+    waiting: bool,
+}
+
+type QuickState = (Option<git::Stamp>, Vec<Option<(std::time::SystemTime, u64)>>);
+
+impl Marks {
+    /// The state of a file; for a folder with `inside` also of the files in it.
+    pub fn of(&self, path: &Path, inside: bool) -> Option<char> {
+        self.files.get(path).or_else(|| self.folders.get(path).filter(|_| inside)).copied()
+    }
+
+    fn set(&mut self, root: &Path, changes: &[Change]) {
+        self.files.clear();
+        self.folders.clear();
+        for c in changes {
+            let (path, letter) = (root.join(&c.path), c.letter());
+            for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+                let mark = self.folders.entry(dir.to_owned()).or_insert('M');
+                if letter == '!' {
+                    *mark = letter;
+                }
+            }
+            self.files.insert(path, letter);
+        }
+    }
+}
 
 /// Commands from the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +192,8 @@ pub enum Reply {
     LogFiles { root: PathBuf, hash: String, files: Result<Vec<Change>, String> },
     LogDiff { root: PathBuf, hash: String, file: String, diff: Result<Box<Diff>, String> },
     Page(Result<String, String>),
+    /// The changed files of the project directory `dir`, for the file tree.
+    Marks { root: PathBuf, dir: PathBuf, changes: Result<Vec<Change>, String> },
     /// The file text from the last commit for which the repository state was given.
     Base { path: PathBuf, stamp: git::Stamp, text: Option<String> },
 }
@@ -180,6 +225,7 @@ pub struct State {
     pub root: Option<PathBuf>,
     /// The current branch of this repository.
     pub branch: Option<String>,
+    pub marks: Marks,
     pub busy: bool,
     pub term: Option<Terminal>,
     handled: bool,
@@ -201,6 +247,7 @@ impl Default for State {
         Self {
             root: None,
             branch: None,
+            marks: Marks::default(),
             busy: false,
             term: None,
             handled: true,
@@ -529,6 +576,7 @@ impl App {
 
     /// The files on disk may have changed.
     fn git_changed(&mut self) {
+        self.git.marks.seen = None;
         self.git_refresh();
         self.tree_cache.clear();
         for d in &mut self.docs {
@@ -543,6 +591,34 @@ impl App {
         for d in &mut self.docs {
             d.git.checked = false;
         }
+        self.git_marks();
+    }
+
+    /// Reads the changed files for the tree again, but only when something has changed or after a longer time.
+    fn git_marks(&mut self) {
+        let marks = &mut self.git.marks;
+        let (Some(root), Some(p)) = (&self.git.root, &self.project) else {
+            (marks.files, marks.folders, marks.seen) = Default::default();
+            return;
+        };
+        if marks.dir != p.dir() {
+            (marks.files, marks.folders, marks.seen) = Default::default();
+            marks.dir = p.dir().to_owned();
+        }
+        if marks.waiting {
+            return;
+        }
+        let now = git::quick_state(root, self.docs.iter().map(|d| d.path.as_path()));
+        if marks.seen.as_ref().is_some_and(|(state, time)| *state == now && time.elapsed() < MARKS_EVERY) {
+            return;
+        }
+        marks.seen = Some((now, Instant::now()));
+        marks.waiting = true;
+        let (root, dir) = (root.clone(), marks.dir.clone());
+        self.job(move || {
+            let changes = git::changes_in(&root, &dir);
+            Msg::Git(Reply::Marks { root, dir, changes })
+        });
     }
 
     /// After a commit or a branch change reads again the version of the open file that the editor compares it with.
@@ -645,6 +721,13 @@ impl App {
             Reply::Base { path, stamp, text } => {
                 if let Some(d) = self.docs.iter_mut().find(|d| d.path == path && d.git.stamp.as_ref() == Some(&stamp)) {
                     d.git.set_base(text);
+                }
+            }
+            Reply::Marks { root, dir, changes } => {
+                self.git.marks.waiting = false;
+                // Another project may have been opened in the meantime.
+                if self.git.root.as_ref() == Some(&root) && self.git.marks.dir == dir {
+                    self.git.marks.set(&root, &changes.unwrap_or_default());
                 }
             }
             Reply::Page(Ok(url)) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
@@ -1032,6 +1115,32 @@ pub(crate) fn change_color(ui: &Ui, c: &Change) -> Color32 {
         'A' => GREEN,
         'M' => BLUE,
         _ => v.warn_fg_color,
+    }
+}
+
+/// The color of a changed file in the file tree; an open file has a colored background, on which the color must be lighter.
+pub(crate) fn tree_color(ui: &Ui, letter: char, active: bool) -> Color32 {
+    let v = ui.visuals();
+    let [r, g, b] = match (letter, active && v.dark_mode, v.dark_mode) {
+        ('!', ..) => return v.error_fg_color,
+        ('?' | 'A', true, _) => [0x7C, 0xEE, 0x90],
+        ('?' | 'A', _, true) => [0x5F, 0xC0, 0x6D],
+        ('?' | 'A', ..) => [0x1E, 0x7A, 0x32],
+        (_, true, _) => [0x5C, 0xD6, 0xFF],
+        (_, _, true) => [0x4D, 0xAA, 0xEC],
+        _ => [0x0B, 0x5C, 0x9E],
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+/// What the letter before the name of a changed file means.
+pub(crate) fn change_hint(letter: char) -> &'static str {
+    match letter {
+        '!' => tr!("git.letter_conflict"),
+        '?' => tr!("git.letter_new"),
+        'A' => tr!("git.letter_added"),
+        'D' => tr!("git.letter_deleted"),
+        _ => tr!("git.letter_modified"),
     }
 }
 

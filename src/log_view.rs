@@ -176,7 +176,7 @@ pub fn show(ui: &mut Ui, log: &mut Log, sizes: &mut Sizes, settings: &Settings) 
             }
         });
     }
-    part(ui, "log-diff-part", right, |ui| differences(ui, log, &mut sizes.unified, settings));
+    part(ui, "log-diff-part", right, |ui| differences(ui, log, sizes, settings));
     click
 }
 
@@ -284,7 +284,8 @@ fn refs(text: &str) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
-fn differences(ui: &mut Ui, log: &mut Log, unified: &mut bool, settings: &Settings) {
+fn differences(ui: &mut Ui, log: &mut Log, sizes: &mut Sizes, settings: &Settings) {
+    let unified = &mut sizes.unified;
     let Some(c) = log.commits.get(log.chosen) else { return };
     match &mut log.diff {
         None if log.file.is_none() || matches!(&log.files, Some(Ok(f)) if f.is_empty()) => {}
@@ -306,7 +307,7 @@ fn differences(ui: &mut Ui, log: &mut Log, unified: &mut bool, settings: &Settin
             let new = format!("{} ({})", c.short, file.rsplit('/').next().unwrap_or_default());
             // The first commit has nothing before it.
             let old = if c.parent.is_empty() { "–" } else { &c.parent };
-            d.show(ui, &settings.colors, settings.dark, [old, &new]);
+            d.show(ui, &settings.colors, settings.dark, [old, &new], &mut sizes.sides);
         }
     }
 }

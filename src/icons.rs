@@ -57,6 +57,8 @@ impl Icon {
     pub const BUILD: Self = mark!("build", "");
     pub const SETTINGS: Self = mark!("settings", "");
     pub const TOOLS: Self = mark!("tools", "");
+    /// A chip, like the program icon.
+    pub const CHIP: Self = mark!("chip", "");
     pub const WARNING: Self = mark!("warning", "");
     pub const BULB: Self = mark!("bulb", "");
     pub const INFO: Self = mark!("info", "");

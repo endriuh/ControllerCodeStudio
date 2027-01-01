@@ -108,7 +108,19 @@ fn dot_git(root: &Path) -> Option<PathBuf> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stamp {
     root: PathBuf,
-    files: Vec<Option<(std::time::SystemTime, u64)>>,
+    files: Vec<FileState>,
+}
+
+type FileState = Option<(std::time::SystemTime, u64)>;
+
+fn file_state(file: &Path) -> FileState {
+    std::fs::metadata(file).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
+}
+
+/// Changes after a commit, after adding files to the index and after a change of one of the `files`. It does not run `git`.
+pub fn quick_state<'a>(root: &Path, files: impl Iterator<Item = &'a Path>) -> (Option<Stamp>, Vec<FileState>) {
+    let index = dot_git(root).map(|d| file_state(&d.join("index")));
+    (stamp(root), index.into_iter().chain(files.map(file_state)).collect())
 }
 
 /// Reads only the dates and sizes of files, so it can be called often.
@@ -121,8 +133,7 @@ pub fn stamp(root: &Path) -> Option<Stamp> {
         let common = std::fs::read_to_string(dir.join("commondir")).map_or_else(|_| dir.clone(), |c| dir.join(c.trim()));
         files.push(common.join(name.trim()));
     }
-    let state = |f: &PathBuf| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-    Some(Stamp { root: root.to_owned(), files: files.iter().map(state).collect() })
+    Some(Stamp { root: root.to_owned(), files: files.iter().map(|f| file_state(f)).collect() })
 }
 
 /// Whether a rebase is in progress. Own changes are then at the bottom of a conflict, the other way round than with merge.
@@ -227,9 +238,19 @@ fn parse_status(text: &str) -> Vec<Change> {
 }
 
 pub fn changes(root: &Path) -> Result<Vec<Change>, String> {
+    changes_in(root, root)
+}
+
+/// Changes in the folder `dir` of the repository.
+pub fn changes_in(root: &Path, dir: &Path) -> Result<Vec<Change>, String> {
+    let mut args = vec!["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
     // Changes inside a submodule are committed in the submodule itself.
-    run(root, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
-        .map(|t| parse_status(&t))
+    args.push("--ignore-submodules=dirty");
+    let spec = pathspec(&relative(root, dir));
+    if dir != root {
+        args.extend(["--", &spec]);
+    }
+    run(root, &args).map(|t| parse_status(&t))
 }
 
 fn commits(root: &Path, args: &[&str]) -> Result<Vec<Commit>, String> {

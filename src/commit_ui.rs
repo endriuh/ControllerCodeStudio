@@ -35,11 +35,13 @@ pub struct Sizes {
     pub log_files: f32,
     /// The differences in the Git history are in a single column.
     pub unified: bool,
+    /// The old version of a file to the left of the new one.
+    pub sides: f32,
 }
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self { files: 0.5, top: 0.5, commits: 0.5, diff: true, log: 0.45, log_files: 0.32, unified: true }
+        Self { files: 0.5, top: 0.5, commits: 0.5, diff: true, log: 0.45, log_files: 0.32, unified: true, sides: 0.5 }
     }
 }
 
@@ -152,18 +154,34 @@ pub fn window_size(ui: &Ui, kind: &Kind, info: Option<&Info>) -> Option<Vec2> {
 
 // ------------------------------------------------------------ parts of the windows
 
+/// The place of the parts that `divide` makes.
+pub(crate) fn halves(area: Rect, down: bool, share: f32, min: [f32; 2]) -> (Rect, Rect) {
+    let (start, length) = if down { (area.top(), area.height()) } else { (area.left(), area.width()) };
+    let (low, high, room) = limits(length, min);
+    let at = start + (room * share).clamp(low, high);
+    if down {
+        (area.with_max_y(at), area.with_min_y(at + DIVIDER))
+    } else {
+        (area.with_max_x(at), area.with_min_x(at + DIVIDER))
+    }
+}
+
+/// The smallest and the largest size of the first part, and the room for both parts.
+fn limits(length: f32, min: [f32; 2]) -> (f32, f32, f32) {
+    let room = (length - DIVIDER).max(0.0);
+    let low = min[0].min(room);
+    (low, (room - min[1]).max(low), room)
+}
+
 /// Divides the area with a line that can be dragged, `down` one below the other. `min` are the smallest sizes of both parts.
 pub(crate) fn divide(ui: &mut Ui, id: &str, area: Rect, down: bool, share: &mut f32, min: [f32; 2]) -> (Rect, Rect) {
     let (start, length) = if down { (area.top(), area.height()) } else { (area.left(), area.width()) };
-    let room = (length - DIVIDER).max(0.0);
-    let low = min[0].min(room);
-    let high = (room - min[1]).max(low);
-    let first = (room * *share).clamp(low, high);
-    let at = start + first;
+    let (low, high, room) = limits(length, min);
+    let (first, second) = halves(area, down, *share, min);
     let bar = if down {
-        area.with_min_y(at).with_max_y(at + DIVIDER)
+        area.with_min_y(first.bottom()).with_max_y(second.top())
     } else {
-        area.with_min_x(at).with_max_x(at + DIVIDER)
+        area.with_min_x(first.right()).with_max_x(second.left())
     };
     let cursor = if down { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
     let r = ui.interact(bar, ui.scope_id().with(id), Sense::drag()).on_hover_and_drag_cursor(cursor);
@@ -179,11 +197,10 @@ pub(crate) fn divide(ui: &mut Ui, id: &str, area: Rect, down: bool, share: &mut 
     let line = if r.dragged() || r.hovered() { egui::Stroke::new(2.0, ACCENT) } else { v.widgets.noninteractive.bg_stroke };
     if down {
         ui.painter().hline(area.x_range(), bar.center().y, line);
-        (area.with_max_y(bar.top()), area.with_min_y(bar.bottom()))
     } else {
         ui.painter().vline(bar.center().x, area.y_range(), line);
-        (area.with_max_x(bar.left()), area.with_min_x(bar.right()))
     }
+    (first, second)
 }
 
 /// Draws a part of the window in its place.
@@ -297,7 +314,7 @@ pub(crate) fn file_tree(
                     }
                     // The empty space on the right keeps the name on the left.
                     let b = Button::selectable(on, (Icon::file(name).atom(), text, Atom::grow())).truncate();
-                    if ui.add(b.min_size(vec2(ui.available_width(), 0.0))).on_hover_text(&c.path).clicked() {
+                    if ui.add(b.min_size(vec2(ui.available_width(), 0.0))).on_hover_text(format!("{}\n{}: {}", c.path, c.letter(), git_ui::change_hint(c.letter()))).clicked() {
                         clicked = Some(c.path.clone());
                     }
                 }
@@ -444,7 +461,7 @@ fn files_part(app: &mut App, ui: &mut Ui, root: &Path, form: &mut CommitForm, i:
                         _ => tr!("git.count_conflicts", count),
                     };
                     ui.add_space(6.0);
-                    ui.colored_label(color, text);
+                    ui.colored_label(color, text).on_hover_text(format!("{letter}: {}", git_ui::change_hint(letter)));
                 }
             }
         });
@@ -543,7 +560,7 @@ fn diff_part(app: &mut App, ui: &mut Ui, form: &mut CommitForm, i: &Info) {
         Some(Preview { diff: Some(Err(e)), .. }) => _ = ui.weak(e.as_str()),
         Some(Preview { diff: Some(Ok(d)), .. }) => {
             let head = i.recent.first().map_or("HEAD", |c| c.hash.as_str());
-            d.show(ui, &app.settings.colors, app.settings.dark, [head, tr!("git.your_version")]);
+            d.show(ui, &app.settings.colors, app.settings.dark, [head, tr!("git.your_version")], &mut app.git.sizes.sides);
         }
     }
 }

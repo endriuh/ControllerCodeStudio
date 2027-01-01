@@ -5,7 +5,7 @@
 
 use controller_code_studio::app::{App, TaskKind, Tab};
 use controller_code_studio::idf::{Env, Family};
-use controller_code_studio::terminal::Severity;
+use controller_code_studio::terminal::{Severity, Terminal};
 use egui::{Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::path::{Path, PathBuf};
@@ -3198,6 +3198,33 @@ fn ai_tab_starts_and_stops_the_assistant() {
     h.get_by_label("Start").click();
     h.run_steps(3);
     assert!(h.state().ai.is_none() && h.state().toasts.iter().any(|t| t.text.contains("/no/such/program")));
+}
+
+/// The wheel moves the list in full-screen programs, e.g. in menuconfig, in the mode of the arrows that the program has chosen.
+#[test]
+fn wheel_sends_the_arrows_a_full_screen_program_expects() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    for (mode, expected) in [("h", "033 O A"), ("l", "033 [ A")] {
+        let script = format!("stty raw -echo; printf '\\033[?1049h\\033[?1{mode}ready '; head -c 3 | od -An -c | tr -s ' '; sleep 5");
+        let term = Terminal::spawn("test", &["sh".into(), "-c".into(), script], t.path(), &[], || {}).unwrap();
+        h.state_mut().shell = Some(term);
+        h.state_mut().open_tab(Tab::Shell);
+        h.state_mut().show_bottom = true;
+        let text = |h: &H| h.state().shell.as_ref().unwrap().text();
+        wait(&mut h, "start", 10, |h| text(h).contains("ready"));
+        let at = h.get_by_role(egui::accesskit::Role::Terminal).rect().center();
+        h.hover_at(at);
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 200.0),
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE,
+        });
+        wait(&mut h, expected, 5, |h| text(h).contains(expected));
+    }
 }
 
 /// The font and the background of the “Terminal” and “AI” tabs; the other consoles keep their own look.

@@ -1780,7 +1780,7 @@ impl App {
                 // Further lines of the message are visible only in the tooltip.
                 let hint = if msg.trim_end() == first { full.to_string() } else { format!("{full}\n\n{msg}") };
                 if r.on_hover_text(hint).clicked() {
-                    go = Some((path.clone(), *line, *col, msg.clone()));
+                    go = Some((path.to_path_buf(), *line, *col, (*msg).to_owned()));
                 }
             }
         });

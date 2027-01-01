@@ -161,17 +161,17 @@ pub enum Pick {
 
 /// A row of the “Problems” tab. The order of the fields is the order of sorting.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ListedProblem {
+pub(crate) struct ListedProblem<'a> {
     pub severity: Severity,
-    pub path: PathBuf,
+    pub path: &'a Path,
     /// Counted from 0, like the column.
     pub line: usize,
     /// `None` for a problem from the code analysis: its exact position is in the open document.
     pub col: Option<usize>,
-    pub message: String,
+    pub message: &'a str,
 }
 
-impl ListedProblem {
+impl ListedProblem<'_> {
     /// A line of the saved list; further lines of the message are indented.
     fn text(&self) -> String {
         let kind = match self.severity {
@@ -1823,16 +1823,16 @@ impl App {
     }
 
     /// Compiler errors and the results of the code analysis, the most important first.
-    pub(crate) fn problem_list(&self) -> Vec<ListedProblem> {
+    pub(crate) fn problem_list(&self) -> Vec<ListedProblem<'_>> {
         let built = self.build_problems.iter().map(|p| ListedProblem {
             severity: p.severity,
-            path: p.file.clone(),
+            path: &p.file,
             line: p.line - 1,
             col: Some(p.col - 1),
-            message: p.message.clone(),
+            message: &p.message,
         });
         let analysis = self.diagnostics.iter().flat_map(|(path, list)| {
-            list.iter().map(|d| ListedProblem { severity: d.severity, path: path.clone(), line: d.line, col: None, message: d.message.clone() })
+            list.iter().map(|d| ListedProblem { severity: d.severity, path, line: d.line, col: None, message: &d.message })
         });
         let mut list: Vec<_> = built.chain(analysis).collect();
         list.sort();

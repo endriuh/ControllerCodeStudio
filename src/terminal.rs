@@ -502,18 +502,7 @@ impl Terminal {
         if a == b {
             return None;
         }
-        let mut p = self.parser.lock().unwrap();
-        let mut out = lines(p.screen_mut(), a.0, b.0 + 1);
-        let cut = |s: &str, from: usize, to: usize| -> String {
-            s.chars().skip(from).take(to.saturating_sub(from)).collect()
-        };
-        if let Some(l) = out.last_mut() {
-            *l = cut(l, 0, b.1 as usize);
-        }
-        if let Some(l) = out.first_mut() {
-            *l = cut(l, a.1 as usize, usize::MAX);
-        }
-        Some(out.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n"))
+        Some(text_between(self.parser.lock().unwrap().screen_mut(), a, b))
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look) -> egui::Response {
@@ -556,7 +545,9 @@ impl Terminal {
             self.scroll_rest -= n;
             if n != 0.0 {
                 if p.screen().alternate_screen() {
-                    let seq: &[u8] = if n > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
+                    // In the other mode of the arrows `curses` would take the sequence for Esc, which closes menuconfig.
+                    let key = if n > 0.0 { Key::ArrowUp } else { Key::ArrowDown };
+                    let seq = key_bytes(key, Modifiers::NONE, p.screen().application_cursor());
                     let _ = self.input.send(seq.repeat(n.abs() as usize));
                 } else {
                     let now = p.screen().scrollback() as f32;
@@ -869,12 +860,32 @@ fn sgr(c: &vt100::Cell) -> String {
     out + "m"
 }
 
+/// The text between two places: (absolute line, column). A wide character takes two columns, so the columns are not characters.
+fn text_between(s: &mut vt100::Screen, a: (usize, u16), b: (usize, u16)) -> String {
+    let width = s.size().1.get();
+    let mut out = if a.0 == b.0 {
+        columns(s, a.0, a.0 + 1, a.1..b.1)
+    } else {
+        let mut all = columns(s, a.0, a.0 + 1, a.1..width);
+        all.extend(lines(s, a.0 + 1, b.0));
+        all.extend(columns(s, b.0, b.0 + 1, 0..b.1));
+        all
+    };
+    out.iter_mut().for_each(|l| l.truncate(l.trim_end().len()));
+    out.join("\n")
+}
+
 /// Lines with absolute numbers (0 = the oldest in the history).
 fn lines(s: &mut vt100::Screen, from: usize, to: usize) -> Vec<String> {
+    let width = s.size().1.get();
+    columns(s, from, to, 0..width)
+}
+
+/// Like [`lines`], but only the given columns.
+fn columns(s: &mut vt100::Screen, from: usize, to: usize, cols: std::ops::Range<u16>) -> Vec<String> {
     let saved = s.scrollback();
     let len = s.scrollback_len();
-    let (rows, cols) = s.size();
-    let rows = rows.get() as usize;
+    let rows = s.size().0.get() as usize;
     let mut out = vec![];
     let mut line = from;
     while line < to && line < len + rows {
@@ -882,7 +893,7 @@ fn lines(s: &mut vt100::Screen, from: usize, to: usize) -> Vec<String> {
         s.set_scrollback(len - top);
         let skip = line - top;
         let take = (to - line).min(rows - skip);
-        out.extend(s.rows(0, cols.get()).skip(skip).take(take));
+        out.extend(s.rows(cols.start, cols.end.saturating_sub(cols.start)).skip(skip).take(take));
         line += take;
     }
     s.set_scrollback(saved);
@@ -1258,6 +1269,17 @@ mod tests {
         t.write(b"echo $((40+2))\r");
         // The prompt may appear only after the command is typed: “$ 42”.
         until("further work", &|x| x.contains("42"));
+    }
+
+    #[test]
+    fn selection_counts_columns() {
+        let mut p = vt100::Parser::new(nz(2), nz(10), 100);
+        p.process("old\r\n漢字abc\r\nend".as_bytes());
+        let s = p.screen_mut();
+        // Each of the first two characters takes two columns.
+        assert_eq!(text_between(s, (1, 4), (1, 6)), "ab");
+        assert_eq!(text_between(s, (1, 2), (2, 2)), "字abc\nen");
+        assert_eq!(text_between(s, (0, 1), (2, 1)), "ld\n漢字abc\ne");
     }
 
     #[test]

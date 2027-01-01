@@ -1,6 +1,7 @@
 [package]
 name = "ControllerCodeStudio"
-version = "1.0.0"
+# The version of the program is in version.txt; this field is not used.
+version = "0.0.0"
 edition = "2024"
 description = "IDE for ESP32 microcontrollers based on ESP-IDF"
 

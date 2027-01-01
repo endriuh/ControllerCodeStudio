@@ -77,6 +77,19 @@ On Arch Linux the group is called `uucp`. The change takes effect after you log 
 - After moving the program file, create the shortcut again.
 - Flatpak adds itself to the menu, and without access to the desktop the program shows the command that grants it.
 
+### 5. AppImage
+
+If you received a ready `.AppImage` file, you do not have to build anything or install Rust.
+
+```sh
+chmod +x ControllerCodeStudio-*.AppImage
+./ControllerCodeStudio-*.AppImage
+```
+
+- Working with ESP-IDF still requires the programs from [step 1](#1-required-programs) and [access to the serial port](#3-access-to-the-serial-port).
+- If the system reports a problem with FUSE, install the `fuse3` package or add the `--appimage-extract-and-run` option.
+- Building your own AppImage is described in [COMPILATION.md](COMPILATION.md#appimage-linux).
+
 # Windows
 
 Enter the commands in PowerShell.

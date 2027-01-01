@@ -44,3 +44,6 @@ pub mod style;
 pub mod symbols;
 pub mod terminal;
 pub mod ui;
+
+/// The version of the program, also used by `scripts/build-appimage.sh`.
+pub const VERSION: &str = include_str!("../version.txt").trim_ascii();

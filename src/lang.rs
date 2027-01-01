@@ -241,7 +241,8 @@ mod tests {
                 ]);
                 continue;
             }
-            let code = std::fs::read_to_string(f.path()).unwrap();
+            // `include_str!` ends like `tr!`.
+            let code = std::fs::read_to_string(f.path()).unwrap().replace("include_str!(", "");
             for part in code.split("tr!(\"").skip(1) {
                 let (key, rest) = part.split_once('"').unwrap();
                 let text = ENGLISH.get(key).unwrap_or_else(|| panic!("{:?}: missing key {key}", f.file_name()));

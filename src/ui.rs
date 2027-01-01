@@ -346,7 +346,7 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new("ControllerCodeStudio").size(18.0).strong());
                         ui.label(tr!("start.tagline"));
-                        ui.weak(tr!("start.version", version = env!("CARGO_PKG_VERSION")));
+                        ui.weak(tr!("start.version", version = crate::VERSION));
                     });
                 });
                 ui.add_space(16.0);

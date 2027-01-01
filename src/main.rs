@@ -8,7 +8,7 @@ fn main() -> eframe::Result {
     let project = std::env::args_os().nth(1).map(PathBuf::from);
     if let Some(a) = project.as_ref().and_then(|p| p.to_str()).filter(|a| a.starts_with('-')) {
         match a {
-            "--version" | "-V" => println!("ControllerCodeStudio {}", env!("CARGO_PKG_VERSION")),
+            "--version" | "-V" => println!("ControllerCodeStudio {}", controller_code_studio::VERSION),
             _ => {
                 let dir = Settings::default_dir();
                 lang::start(&dir, &mut Settings::load(&dir).language);

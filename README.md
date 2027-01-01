@@ -76,7 +76,8 @@ written in Rust and based on the official ESP-IDF from Espressif.
 
 ## Installation
 
-Instructions for Linux, Windows and macOS are in [INSTALL.md](INSTALL.md).
+Instructions for Linux, Windows and macOS are in [INSTALL.md](INSTALL.md).<br>
+Building an AppImage for other Linux computers is described in [COMPILATION.md](COMPILATION.md).
 
 ## Getting started
 

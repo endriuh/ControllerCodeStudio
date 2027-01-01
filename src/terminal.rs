@@ -2,7 +2,7 @@
 
 use crate::idf::{EimProgress, Family};
 use crate::monitor::{self, Log};
-use crate::settings::Settings;
+use crate::settings::{Settings, TerminalSettings};
 use egui::{Color32, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::borrow::Cow;
@@ -183,7 +183,10 @@ impl Look {
         let theme = Self::console(s);
         Self {
             font: FontId::new(s.terminal.font_size, egui::FontFamily::Name(crate::fonts::TERMINAL.into())),
-            background: s.terminal.background.map_or(theme.background, Color32::from_gray),
+            background: match s.terminal.background {
+                None if !s.dark => theme.background,
+                gray => Color32::from_gray(gray.unwrap_or(TerminalSettings::BACKGROUND)),
+            },
             // The chosen background is always dark.
             dark: theme.dark || s.terminal.background.is_some(),
         }

@@ -47,14 +47,18 @@ impl Default for PanelTabs {
 pub struct TerminalSettings {
     pub font: Font,
     pub font_size: f32,
-    /// The shade of gray of the background, from 0 (black). `None` means the background of the theme.
+    /// The shade of gray of the background, from 0 (black). `None` means the default one: [`Self::BACKGROUND`], and in the light theme a light one.
     pub background: Option<u8>,
+}
+
+impl TerminalSettings {
+    /// 85% of the way from medium gray (128) to black.
+    pub const BACKGROUND: u8 = 19;
 }
 
 impl Default for TerminalSettings {
     fn default() -> Self {
-        // As in the terminals of Linux desktops: DejaVu Sans Mono 10 pt.
-        Self { font: Font::default(), font_size: 13.0, background: None }
+        Self { font: Font::default(), font_size: 10.0, background: None }
     }
 }
 

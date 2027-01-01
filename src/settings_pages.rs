@@ -4,7 +4,7 @@ use crate::editor;
 use crate::highlight::{BRACES, Colors, Kind, Lang, Paint};
 use crate::naming::Case;
 use crate::fonts::{self, Font};
-use crate::settings::Settings;
+use crate::settings::{Settings, TerminalSettings};
 use crate::shortcuts::{Chord, Command, Group};
 use crate::terminal::Look;
 use egui::{Button, ComboBox, Event, FontId, Frame, Grid, Key, RichText, ScrollArea, Slider, Ui, vec2};
@@ -232,7 +232,6 @@ const BRIGHTEST: f32 = 128.0;
 pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
     ui.weak(tr!("terminal.settings_hint"));
     ui.add_space(8.0);
-    let now = Look::terminal(s).background;
     let t = &mut s.terminal;
     Grid::new("terminal").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         let l = ui.label(tr!("terminal.font"));
@@ -253,7 +252,7 @@ pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
         let l = ui.label(tr!("terminal.background"));
         ui.horizontal(|ui| {
             ui.label(tr!("terminal.gray"));
-            let gray = t.background.unwrap_or(now.g()).min(BRIGHTEST as u8);
+            let gray = t.background.unwrap_or(TerminalSettings::BACKGROUND).min(BRIGHTEST as u8);
             let mut black = (100.0 - f32::from(gray) / BRIGHTEST * 100.0).round();
             if ui.add(Slider::new(&mut black, 0.0..=100.0).integer().suffix("%")).labelled_by(l.id).changed() {
                 t.background = Some(((100.0 - black) / 100.0 * BRIGHTEST).round() as u8);

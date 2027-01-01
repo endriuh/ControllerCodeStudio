@@ -3232,6 +3232,8 @@ fn terminal_settings_change_the_font_and_background() {
     wait(&mut h, "fonts", 20, |h| !h.state().fonts.is_empty());
     h.run_steps(3);
     shot(&mut h, "settings-terminal");
+    let sliders: Vec<_> = h.query_all_by_role(Role::Slider).map(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).numeric_value()).collect();
+    assert_eq!(sliders, [Some(10.0), Some(85.0)]);
     h.query_all_by_role(Role::ComboBox).last().unwrap().click();
     h.run_steps(3);
     h.get_by_label("JetBrains Mono NL Light").scroll_to_me();

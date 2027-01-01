@@ -337,12 +337,17 @@ impl App {
             Panel::bottom("footer").exact_size(34.0).show(ui, |_| {});
         }
         CentralPanel::default().frame(Frame::new().fill(ui.visuals().panel_fill)).show(ui, |ui| {
-            // The theme button in the corner of the window, outside the content column.
+            // The theme and “Help” buttons in the corner of the window, outside the content column.
             let size = vec2(40.0, 40.0);
-            let corner = ui.max_rect().right_top() + vec2(-size.x - MIN_SIDE, MIN_SIDE);
+            let corner = ui.max_rect().right_top() + vec2(-MIN_SIDE, MIN_SIDE);
+            let corner = egui::Rect::from_min_max(corner - vec2(240.0, 0.0), corner + vec2(0.0, size.y));
             // `new_child` does not move the cursor, so the content stays in its place.
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(corner, size)));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(Layout::right_to_left(Align::Center)));
             self.theme_button(&mut child, size, 20.0, true);
+            let help = start_button(Icon::HELP, tr!("menu.help"), false, ui.visuals().text_color())
+                .stroke(ui.visuals().widgets.noninteractive.fg_stroke)
+                .min_size(vec2(0.0, size.y));
+            MenuButton::from_button(help).ui(&mut child, |ui| self.help_menu(ui));
             // The column is as wide as the button row and is in the center of the window. The width of the texts depends on the language,
             // so we take it from the previous frame.
             let row_id = egui::Id::unique("button-row");
@@ -522,13 +527,6 @@ impl App {
     }
 
     fn menu(&mut self, ui: &mut Ui) {
-        fn item(ui: &mut Ui, on: bool, text: &str, key: &str) -> bool {
-            let hit = ui.add_enabled(on, Button::new(text).shortcut_text(key)).clicked();
-            if hit {
-                ui.close();
-            }
-            hit
-        }
         let shortcuts = self.settings.shortcuts.clone();
         let keys = |c| shortcuts.label(c);
         egui::MenuBar::new().ui(ui, |ui| {
@@ -797,32 +795,36 @@ impl App {
             });
             ui.menu_button("Debug", |ui| self.debug_menu(ui));
             ui.menu_button("Git", |ui| self.git_menu(ui));
-            ui.menu_button(tr!("menu.help"), |ui| {
-                ui.set_min_width(220.0);
-                if item(ui, true, tr!("help.guide"), "") {
-                    help::open(ui, help::GUIDE);
-                }
-                if item(ui, true, tr!("help.shortcuts"), "") {
-                    self.settings_dialog();
-                    if let Some(Dialog::Settings(w)) = &mut self.dialog {
-                        w.page = dialogs::SettingsPage::Shortcuts;
-                    }
-                }
-                if item(ui, true, tr!("help.report"), "") {
-                    help::open(ui, help::ISSUES);
-                }
-                ui.separator();
-                if item(ui, true, tr!("help.license"), "") {
-                    self.dialog = Some(Dialog::License);
-                }
-                if item(ui, true, tr!("help.about"), "") {
-                    self.dialog = Some(Dialog::About);
-                }
-            });
+            ui.menu_button(tr!("menu.help"), |ui| self.help_menu(ui));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.theme_button(ui, vec2(28.0, ui.spacing().interact_size.y), 14.0, false);
             });
         });
+    }
+
+    /// The “Help” menu in the menu bar and on the start screen.
+    fn help_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(220.0);
+        if item(ui, true, tr!("help.guide"), "") {
+            help::open(ui, help::GUIDE);
+        }
+        // Without a project the settings have no page with the shortcuts.
+        if self.project.is_some() && item(ui, true, tr!("help.shortcuts"), "") {
+            self.settings_dialog();
+            if let Some(Dialog::Settings(w)) = &mut self.dialog {
+                w.page = dialogs::SettingsPage::Shortcuts;
+            }
+        }
+        if item(ui, true, tr!("help.report"), "") {
+            help::open(ui, help::ISSUES);
+        }
+        ui.separator();
+        if item(ui, true, tr!("help.license"), "") {
+            self.dialog = Some(Dialog::License);
+        }
+        if item(ui, true, tr!("help.about"), "") {
+            self.dialog = Some(Dialog::About);
+        }
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -2002,6 +2004,15 @@ fn sized_panel(
         Some(s) => s.size().x,
         None => size,
     }
+}
+
+/// A menu item with its shortcut; a click closes the menu.
+fn item(ui: &mut Ui, on: bool, text: &str, key: &str) -> bool {
+    let hit = ui.add_enabled(on, Button::new(text).shortcut_text(key)).clicked();
+    if hit {
+        ui.close();
+    }
+    hit
 }
 
 /// A large button of the start screen; `menu` adds a drop-down list arrow.

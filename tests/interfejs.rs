@@ -1032,6 +1032,31 @@ fn help_menu() {
     assert!(h.state().dialog.is_none());
 }
 
+/// The “Help” button on the start screen has the same menu, without the shortcuts, whose settings page needs a project.
+#[test]
+fn help_on_start_screen() {
+    use controller_code_studio::dialogs::Dialog;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.set_size(controller_code_studio::ui::MIN_WINDOW_SIZE.into());
+    h.run_steps(3);
+    let (help, theme) = (h.get_by_label("Help").rect(), h.get_by_label("Light theme").rect());
+    assert!(help.right() < theme.left() && help.height() == theme.height() && help.top() == theme.top(), "{help:?} {theme:?}");
+    assert!(help.bottom() < h.get_by_label_contains("New project").rect().top(), "{help:?}");
+    for (name, about) in [("License", false), ("About", true)] {
+        h.get_by_label("Help").click();
+        h.run_steps(3);
+        shot(&mut h, "help-start");
+        assert!(h.query_by_label_contains("User guide").is_some() && h.query_by_label_contains("Keyboard shortcuts").is_none());
+        h.get_by_label_contains(name).click();
+        h.run_steps(3);
+        assert!(matches!((&h.state().dialog, about), (Some(Dialog::License), false) | (Some(Dialog::About), true)), "{name}");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none());
+    }
+}
+
 /// The ESP-IDF commands are in the “Project” submenu.
 #[test]
 fn project_menu_lists_idf_commands() {

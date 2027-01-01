@@ -62,6 +62,8 @@ impl Icon {
     pub const WARNING: Self = mark!("warning", "");
     pub const BULB: Self = mark!("bulb", "");
     pub const INFO: Self = mark!("info", "");
+    /// The “Help” menu on the start screen.
+    pub const HELP: Self = mark!("help", "");
     pub const LOCK: Self = mark!("lock", "");
     pub const MONITOR: Self = mark!("monitor", "");
     pub const RESET: Self = mark!("reset", "");

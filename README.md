@@ -191,7 +191,8 @@ These are the defaults. You can change them in **Settings → Shortcuts** with a
 
 ## Help menu
 
-With a project open, **Help** has the user guide, the keyboard shortcuts, a page for reporting problems, the license and information about the program. <br>The user guide
+**Help** is in the menu bar and, without an open project, in the corner of the start screen. <br>It has the user guide, a page for reporting problems, the license, information about
+the program and, with a project open, the keyboard shortcuts. <br>The user guide
 and problem reports open in the browser. <br>**About → Copy version details** copies the program version and the system, which is useful in a report.
 
 ## Limitations

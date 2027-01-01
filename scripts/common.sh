@@ -49,13 +49,13 @@ build_program() {
         "$IMAGE" cargo build --release --locked
 }
 
-# desktop_entry <program> <icon>
+# desktop_entry <program> <icon>: the same short name as in src/launcher.rs.
 desktop_entry() {
     cat <<DESKTOP
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=$NAME
+Name=CCStudio
 Comment=Development environment for microcontrollers
 Comment[pl]=Środowisko programistyczne dla mikrokontrolerów
 Exec=$1 %f
@@ -63,6 +63,7 @@ Icon=$2
 Terminal=false
 Categories=Development;IDE;
 MimeType=application/x-ccsproj;
+Keywords=$NAME;
 StartupWMClass=$NAME
 DESKTOP
 }

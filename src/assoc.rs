@@ -1,7 +1,7 @@
 //! Associating `.ccsproj` files with the program and their icon: Linux (XDG files) and Windows (user registry). macOS requires an `.app`
 //! bundle, so it is skipped.
 
-use crate::launcher::{FILE as DESKTOP, Package, Place};
+use crate::launcher::{FILE as DESKTOP, Package};
 use crate::project;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +81,7 @@ fn write_files(data: &Path, package: &Package) -> std::io::Result<bool> {
     let old = std::fs::read_to_string(&desktop).unwrap_or_default();
     // We change the entry only when it points to a program that no longer exists.
     let keep = old.lines().find_map(|l| l.strip_prefix("X-CCS-Path=")).is_some_and(|p| Path::new(p).is_file());
-    let entry = if keep { old } else { package.desktop_entry(Place::Menu) };
+    let entry = if keep { old } else { package.desktop_entry() };
     // In the file type `generic-icon` is ours too: GTK prefers a generic icon from the user's theme to ours from `hicolor`.
     let icons = data.join("icons/hicolor");
     let file_icon = icons.join(format!("scalable/mimetypes/{FILE_ICON}.svg"));

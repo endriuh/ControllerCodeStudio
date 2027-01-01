@@ -650,6 +650,8 @@
   "problems.clear_hint": "Wyczyść listę; problemy z analizy wrócą po zmianie pliku",
   "problems.compiler": "kompilator",
   "problems.none": "Brak problemów.",
+  "problems.save_hint": "Zapisz do pliku całą listę problemów, z pełnymi ścieżkami.",
+  "problems.save_title": "Zapisz listę problemów",
   "project.bad_name": "Nazwa może zawierać tylko litery ASCII, cyfry, „_” i „-” oraz musi zaczynać się od litery.",
   "project.corrupted": "Uszkodzony plik projektu {file}: {error}",
   "project.create_failed": "Tworzenie projektu nie powiodło się: {error}",

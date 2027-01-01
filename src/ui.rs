@@ -1,7 +1,7 @@
 //! The main window: start screen, menu, toolbar, file tree, editor and panels.
 
 use crate::help;
-use crate::app::{App, Msg, Pick, Tab, Task, TaskKind};
+use crate::app::{ListedProblem, App, Msg, Pick, Tab, Task, TaskKind};
 use crate::dialogs::{self, Dialog};
 use crate::editor::{self, Action, Conflict, severity_color};
 use crate::git_ui;
@@ -1535,7 +1535,9 @@ impl App {
                 let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
                 let s = ui.spacing();
                 let extra = 2.0 * s.button_padding.x + CLOSE_SIZE + s.icon_spacing + s.item_spacing.x;
-                let buttons = [tr!("console.abort"), tr!("console.clear")].map(|b| width(b) + 2.0 * old.button_padding.x + old.item_spacing.x);
+                // “Save log” also has an icon.
+                let (first, icon) = if self.tab == Tab::Problems { (tr!("monitor.save"), 15.0) } else { (tr!("console.abort"), 0.0) };
+                let buttons = [width(first) + icon, width(tr!("console.clear"))].map(|w| w + 2.0 * old.button_padding.x + old.item_spacing.x);
                 let needed = tabs.iter().map(|(_, label)| width(label) + extra).sum::<f32>() + buttons.iter().sum::<f32>();
                 let tight = needed > ui.available_width();
                 for (t, label) in tabs {
@@ -1600,7 +1602,13 @@ impl App {
             Tab::Debug => (self.debug.as_ref().is_some_and(|s| !s.lines.is_empty()), tr!("debug.clear_hint")),
             _ => (self.lookup.is_some(), tr!("symbols.clear_hint")),
         };
-        if !ui.add_enabled(full, Button::new(tr!("console.clear"))).on_hover_text(hint).clicked() {
+        let clear = ui.add_enabled(full, Button::new(tr!("console.clear"))).on_hover_text(hint).clicked();
+        if self.tab == Tab::Problems
+            && ui.add_enabled(full, Icon::DOWNLOAD.button(tr!("monitor.save"))).on_hover_text(tr!("problems.save_hint")).clicked()
+        {
+            self.pick(Pick::Problems, &self.dir());
+        }
+        if !clear {
             return;
         }
         match self.tab {
@@ -1737,9 +1745,21 @@ impl App {
                 ui.separator();
                 ui.label(tr!("monitor.levels"));
                 let names = [tr!("monitor.errors"), tr!("monitor.warnings"), tr!("monitor.info"), tr!("monitor.debug"), tr!("monitor.verbose")];
-                for ((on, letter), name) in self.monitor.levels.iter_mut().zip(crate::monitor::LEVELS).zip(names) {
-                    back |= ui.toggle_value(on, letter.to_string()).on_hover_text(tr!("monitor.level_hint", name)).clicked();
-                }
+                ui.scope(|ui| {
+                    // Equal squares: with the usual margins the width would depend on the letter.
+                    ui.spacing_mut().button_padding = vec2(2.0, 2.0);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().interact_size.y = 22.0;
+                    // The order on the screen: I, W, E, D, V.
+                    for i in [2, 1, 0, 3, 4] {
+                        let (on, name) = (&mut self.monitor.levels[i], names[i]);
+                        let b = Button::selectable(*on, crate::monitor::LEVELS[i].to_string());
+                        if ui.add_sized(vec2(22.0, 22.0), b).on_hover_text(tr!("monitor.level_hint", name)).clicked() {
+                            *on = !*on;
+                            back = true;
+                        }
+                    }
+                });
                 ui.separator();
                 let l = ui.label(tr!("monitor.tag"));
                 let field = TextEdit::singleline(&mut self.monitor.tags).hint_text(tr!("monitor.tag_example")).desired_width(ui.available_width().min(170.0));
@@ -1752,29 +1772,22 @@ impl App {
 
     fn problems(&mut self, ui: &mut Ui) {
         let dark = self.settings.dark;
-        let mut list: Vec<(Severity, PathBuf, usize, usize, String, &str)> = self
-            .build_problems
-            .iter()
-            .map(|p| (p.severity, p.file.clone(), p.line - 1, p.col - 1, p.message.clone(), tr!("problems.compiler")))
-            .collect();
-        for (path, diags) in &self.diagnostics {
-            list.extend(diags.iter().map(|d| (d.severity, path.clone(), d.line, usize::MAX, d.message.clone(), tr!("problems.analysis"))));
-        }
-        list.sort();
+        let list = self.problem_list();
         if list.is_empty() {
             ui.weak(tr!("problems.none"));
         }
         let mut go = None;
         row_list(ui, |ui| {
-            for (sev, path, line, col, msg, source) in &list {
-                let icon = match sev {
+            for ListedProblem { severity, path, line, col, message: msg } in &list {
+                let source = if col.is_some() { tr!("problems.compiler") } else { tr!("problems.analysis") };
+                let icon = match severity {
                     Severity::Error => Icon::CLOSE,
                     Severity::Warning => Icon::WARNING,
                     Severity::Info => Icon::INFO,
                 };
                 let first = msg.lines().next().unwrap_or("");
                 let r = row_button(ui, |ui| {
-                    ui.add(icon.mark(13.0, severity_color(*sev, dark)));
+                    ui.add(icon.mark(13.0, severity_color(*severity, dark)));
                     ui.add_space(8.0);
                     ui.label(format!("{first}   {}  ({source})", file_line(path, *line)));
                 });
@@ -1788,8 +1801,8 @@ impl App {
         });
         match go {
             // clangd diagnostics have an exact position in the open document.
-            Some((p, l, usize::MAX, msg)) => self.goto_problem(&p, l, &msg),
-            Some((p, l, c, _)) => self.goto(&p, l, c),
+            Some((p, l, None, msg)) => self.goto_problem(&p, l, &msg),
+            Some((p, l, Some(c), _)) => self.goto(&p, l, c),
             None => {}
         }
     }

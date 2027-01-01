@@ -42,7 +42,7 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   The three-dot menu above the tree reloads CMake or creates `main/CMakeLists.txt` anew from the files in `main` and its subfolders.
   The result of reloading is in the “CMake” tab next to “Console”.
 - **Console** – building, flashing, the port monitor, `menuconfig` and a regular terminal with the ESP-IDF environment ready.
-  Compiler errors go to the clickable “Problems” list. The “Clear” button clears the console, the terminal, “Problems”, “Symbols” and “Search”.
+  Compiler errors go to the clickable “Problems” list, which “Save log” writes to a file. The “Clear” button clears the console, the terminal, “Problems”, “Symbols” and “Search”.
   `menuconfig` opens in a separate window that is moved by its top bar; ✖ closes it and asks about saving if there are unsaved changes.
 - **File tree** – next to the project folder it shows the `esp-idf` folder of the version in use, for viewing components and examples
   (read-only files). <br>The “New” menu under the right mouse button creates classes, C/C++ files, HTML, `CMakeLists.txt` and folders.
@@ -58,7 +58,7 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   Chips with built-in USB (e.g. S3, C3, C6) and JTAG probes work through OpenOCD, and boards with only a serial port, e.g. the plain ESP32,
   through GDB Stub: the program itself offers to enable it. <br>Such a chip has only a few breakpoints (two on the ESP32), the program then does not receive text
   from the port, and the very beginning of `app_main` may run before the connection is made.
-- **Port monitor** – the bar above the log turns on the time at every line and filters the log by level (E, W, I, D, V) and tag (e.g. `wifi, main`),
+- **Port monitor** – the bar above the log turns on the time at every line and filters the log by level (I, W, E, D, V) and tag (e.g. `wifi, main`),
   also for earlier lines. “Save log” saves the whole log with the date and time to a file, without the filter, and appends further lines until the recording ends.
 - **Partition table** – the “Project” menu opens a table instead of writing `partitions.csv` by hand: a bar shows the flash usage, and errors
   (e.g. overlapping partitions) are visible right away. <br>Saving also enables the custom table and the chosen flash size in `sdkconfig`.

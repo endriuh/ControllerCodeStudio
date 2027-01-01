@@ -650,6 +650,8 @@
   "problems.clear_hint": "Clear the list; analysis problems return when the file changes",
   "problems.compiler": "compiler",
   "problems.none": "No problems.",
+  "problems.save_hint": "Save the whole list of problems to a file, with full paths.",
+  "problems.save_title": "Save the list of problems",
   "project.bad_name": "The name may contain only ASCII letters, digits, “_” and “-”, and must start with a letter.",
   "project.corrupted": "Corrupted project file {file}: {error}",
   "project.create_failed": "Creating the project failed: {error}",

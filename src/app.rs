@@ -149,6 +149,39 @@ pub enum Pick {
     Patch,
     /// The file for the serial monitor log.
     Log,
+    /// The file for the list from the “Problems” tab.
+    Problems,
+}
+
+/// A row of the “Problems” tab. The order of the fields is the order of sorting.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ListedProblem {
+    pub severity: Severity,
+    pub path: PathBuf,
+    /// Counted from 0, like the column.
+    pub line: usize,
+    /// `None` for a problem from the code analysis: its exact position is in the open document.
+    pub col: Option<usize>,
+    pub message: String,
+}
+
+impl ListedProblem {
+    /// A line of the saved list; further lines of the message are indented.
+    fn text(&self) -> String {
+        let kind = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "note",
+        };
+        let col = self.col.map(|c| format!(":{}", c + 1)).unwrap_or_default();
+        let source = if self.col.is_some() { "compiler" } else { "analysis" };
+        let mut lines = self.message.trim_end().lines();
+        let mut out = format!("{}:{}{col}: {kind}: {} ({source})\n", self.path.display(), self.line + 1, lines.next().unwrap_or_default());
+        for l in lines {
+            out += if l.is_empty() { "\n".to_owned() } else { format!("    {l}\n") }.as_str();
+        }
+        out
+    }
 }
 
 /// Names from the headers included in the file.
@@ -659,6 +692,10 @@ impl App {
             Pick::Log => {
                 let name = chrono::Local::now().format("monitor-%Y-%m-%d-%H%M%S.log").to_string();
                 Box::pin(dialog.set_title(tr!("monitor.save_title")).set_file_name(name).save_file())
+            }
+            Pick::Problems => {
+                let name = chrono::Local::now().format("problems-%Y-%m-%d-%H%M%S.log").to_string();
+                Box::pin(dialog.set_title(tr!("problems.save_title")).set_file_name(name).save_file())
             }
         };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -1751,6 +1788,36 @@ impl App {
                 h.record_disk(&path, Kind::Before);
             }
             Msg::LogSaved(path, writer.run().map_err(|e| e.to_string()))
+        });
+    }
+
+    /// Compiler errors and the results of the code analysis, the most important first.
+    pub(crate) fn problem_list(&self) -> Vec<ListedProblem> {
+        let built = self.build_problems.iter().map(|p| ListedProblem {
+            severity: p.severity,
+            path: p.file.clone(),
+            line: p.line - 1,
+            col: Some(p.col - 1),
+            message: p.message.clone(),
+        });
+        let analysis = self.diagnostics.iter().flat_map(|(path, list)| {
+            list.iter().map(|d| ListedProblem { severity: d.severity, path: path.clone(), line: d.line, col: None, message: d.message.clone() })
+        });
+        let mut list: Vec<_> = built.chain(analysis).collect();
+        list.sort();
+        list
+    }
+
+    /// Writes the list from the “Problems” tab in the format of compiler messages.
+    pub fn save_problems(&mut self, path: PathBuf) {
+        let text: String = self.problem_list().iter().map(ListedProblem::text).collect();
+        let history = self.project.as_ref().filter(|p| path.starts_with(p.dir())).map(|_| self.local_history());
+        self.job(move || {
+            if let Some(h) = history {
+                h.record_disk(&path, Kind::Before);
+            }
+            let r = std::fs::write(&path, text).map_err(|e| e.to_string());
+            Msg::LogSaved(path, r)
         });
     }
 
@@ -2903,6 +2970,7 @@ impl App {
                 (Pick::NewPatch, _) => self.git_patch(true, path),
                 (Pick::Patch, _) => self.git_patch(false, path),
                 (Pick::Log, _) => self.save_log(path),
+                (Pick::Problems, _) => self.save_problems(path),
                 (Pick::ProjectParent, Some(Dialog::Git(w))) => w.picked(&path),
                 (Pick::ProjectParent, Some(Dialog::NewProject(n))) => n.parent = path.display().to_string(),
                 (Pick::ProjectParent, Some(Dialog::Import(n))) => n.parent = path.display().to_string(),

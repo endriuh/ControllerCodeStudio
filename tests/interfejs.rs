@@ -2567,9 +2567,25 @@ fn problems_and_symbols_clear() {
     assert_eq!(h.query_all_by_label(&full).count(), 2);
     shot(&mut h, "problems-row");
     shot(&mut h, "problems");
+    // The whole list goes to a file, also further lines of a message, and the replaced file to the local history.
+    h.state_mut().build_problems.push(controller_code_studio::terminal::Problem {
+        file: p.join("main/led.c"), line: 2, col: 1, severity: Severity::Warning, message: "first\nsecond".into(),
+    });
+    let file = p.join("problems.log");
+    std::fs::write(&file, "previous list\n").unwrap();
+    h.state_mut().save_problems(file.clone());
+    wait(&mut h, "saving", 10, |h| h.state().toasts.iter().any(|t| !t.error && t.text.contains("problems.log")));
+    let led = p.join("main/led.c").display().to_string();
+    assert_eq!(read(&file), format!("{full}:3:5: error: oops (compiler)\n{led}:2:1: warning: first (compiler)\n    second\n"));
+    assert!(h.state().local_history().versions(&file).iter().any(|v| v.text().as_deref() == Some("previous list\n")));
+    h.state_mut().save_problems(t.path().join("missing/problems.log"));
+    wait(&mut h, "write error", 10, |h| h.state().toasts.iter().any(|t| t.error && t.text.contains("problems.log")));
+    h.state_mut().toasts.clear();
+    h.run_steps(3);
     h.get_by_label("Clear").click();
     h.run_steps(3);
     assert!(h.state().build_problems.is_empty() && h.state().diagnostics.is_empty() && off(&h));
+    assert!(h.get_by_label("Save log").accesskit_node().is_disabled());
     assert!(h.query_by_label("Problems").is_some() && h.query_by_label("No problems.").is_some());
 
     cursor_at(&mut h, "led_set(1)");
@@ -3045,6 +3061,11 @@ fn panel_tabs_close_and_reopen() {
         shot(&mut h, "panel-tabs-console");
         let (last, first) = (h.get_by_label("Search").rect(), h.get_by_label("Abort").rect());
         assert!(last.right() <= first.left(), "{last:?} {first:?}");
+        h.state_mut().tab = Tab::Problems;
+        h.run_steps(3);
+        shot(&mut h, "panel-tabs-problems");
+        let (last, first) = (h.get_by_label("Search").rect(), h.get_by_label("Save log").rect());
+        assert!(last.right() <= first.left() && first.right() < h.get_by_label("Clear").rect().left(), "{last:?} {first:?}");
         h.state_mut().task = None;
         h.state_mut().build_problems.clear();
         h.state_mut().tab = Tab::Search;
@@ -5994,6 +6015,13 @@ fn monitor_filters_and_saves_log() {
     h.run_steps(3);
     let all = text(&h);
     shot(&mut h, "monitor-log");
+    // The level buttons are equal squares in a fixed order.
+    let mut right = 0.0;
+    for letter in ["I", "W", "E", "D", "V"] {
+        let rect = h.get_by_label(letter).rect();
+        assert!((rect.size() - egui::vec2(22.0, 22.0)).length() < 0.1 && rect.left() > right, "{letter}: {rect:?}");
+        right = rect.right();
+    }
 
     // The level: lines without a level stay, and after it is turned on again everything returns.
     h.get_by_role_and_label(egui::accesskit::Role::Button, "I").click();

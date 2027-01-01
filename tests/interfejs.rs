@@ -5483,11 +5483,11 @@ fn compare_partition_rules(env: &Env, options: &str) {
         "a,data,ota,,0x2000\nb,data,ota,,0x2000", "a,data,coredump,,64K,readonly", "a,data,,,100\nb,data,fat,,4K", "a,0x40,1,,4K", 
         "a,app,factory,,-0x200000\nb,data,spiffs,,-4M", "a,data,fat,0x9001,4K", "a,data,fat,,010", "a,app,test,0x20000,1m\nb,data,fat,0x9000,4k", "a,data,fat,,0",
         "a, app, 0x10, , 0b1000000000000", "a,partition_table,ota,,\nb,data,fat,,4K", "a,data,0x100,,4K", "a,255,1,,4K",
-        "a,app,factory,0x11000,1M", "a,data,littlefs,,64K", "a,bootloader,primary,,", "a,2,0,,4K", "a,2,ota,,4K",
+        "a,app,factory,0x11000,1M", "a,data,littlefs,,64K",
     ].map(str::to_owned));
     if !options.is_empty() {
-        // ESP-IDF lets components add names of subtypes, so there this is only a warning.
-        cases.extend(["a,app,own,,1M", "a,data,nvs,,0x6000,readonly"].map(str::to_owned));
+        // ESP-IDF lets components add names of subtypes, and its script needs the bootloader offset for the bootloader type.
+        cases.extend(["a,app,own,,1M", "a,bootloader,primary,,", "a,2,0,,4K", "a,2,ota,,4K", "a,data,nvs,,0x6000,readonly"].map(str::to_owned));
     }
     let csv = t.path().join("t.csv");
     let mut different = vec![];

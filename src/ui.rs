@@ -2087,19 +2087,20 @@ pub fn note_terminal(ui: &Ui, r: &egui::Response, focus: bool) {
     }
 }
 
-/// A row of the file tree: the expanding arrow (`open`, for a file an empty place of the same width), an icon and a name.
+/// A row of the file tree: the expanding arrow (`open`), an icon and a name. A file has no arrow and no empty place for it.
 fn tree_button(ui: &mut Ui, active: bool, open: Option<bool>, icon: Icon, name: RichText, wrap: egui::TextWrapMode) -> egui::Response {
     const ARROW: egui::Vec2 = vec2(10.0, 10.0);
-    let (arrow, state) = match open {
-        Some(open) => {
-            let arrow = if open { Icon::DOWN } else { Icon::RIGHT };
-            (arrow.mark(ARROW.x, ui.visuals().text_color()).atom_size(ARROW), if open { "⏷" } else { "⏵" })
-        }
-        None => (Atom::custom(egui::IdSalt::new("arrow"), ARROW), "   "),
+    let mut atoms = egui::Atoms::new((icon.atom(), name.clone().atom_shrink(true)));
+    let state = if let Some(open) = open {
+        let arrow = if open { Icon::DOWN } else { Icon::RIGHT };
+        atoms.push_left(arrow.mark(ARROW.x, ui.visuals().text_color()).atom_size(ARROW));
+        if open { "⏷" } else { "⏵" }
+    } else {
+        "   "
     };
     // A screen reader tells by the name whether the folder is expanded.
     let label = format!("{state} {}", name.text());
-    let r = ui.add(Button::selectable(active, (arrow, icon.atom(), name.atom_shrink(true))).wrap_mode(wrap));
+    let r = ui.add(Button::selectable(active, atoms).wrap_mode(wrap));
     r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Button, ui.is_enabled(), active, &label));
     r
 }

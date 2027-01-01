@@ -3661,6 +3661,7 @@ fn file_icons_in_tree_and_tabs() {
         std::fs::write(p.join(f), "\n").unwrap();
     }
     std::fs::create_dir_all(p.join("components")).unwrap();
+    std::fs::write(p.join("main/components"), "\n").unwrap();
     let mut h = harness(&t.path().join("cfg"));
     h.state_mut().settings.show_hidden = true;
     assert!(h.state_mut().open_project(&p));
@@ -3670,7 +3671,12 @@ fn file_icons_in_tree_and_tabs() {
     h.state_mut().toasts.clear();
     h.run_steps(5);
     // Files and folders of the same level start in the same place.
-    assert_eq!(h.get_by_label("⏵ components").rect().left(), h.get_by_label("    a.hpp").rect().left());
+    let folder = h.get_by_label("⏵ components").rect();
+    assert_eq!(folder.left(), h.get_by_label("    a.hpp").rect().left());
+    // A file of the same name is narrower, because it has no empty place for the arrow.
+    let file = h.get_by_label("    components").rect();
+    let arrow = 10.0 + h.ctx.global_style().spacing.icon_spacing;
+    assert!((folder.width() - file.width() - arrow).abs() < 0.5, "{folder:?} {file:?}");
     shot(&mut h, "icons-dark");
     h.get_by_label("Light theme").click();
     h.run_steps(5);

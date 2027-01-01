@@ -27,10 +27,11 @@ For now only the AppImage is published, but the scripts for other packages are r
 |---|---|---|
 | `scripts/build-deb.sh` | `target/release/deb/` (Debian, Ubuntu, Mint) | none |
 | `scripts/build-rpm.sh` | `target/release/rpm/` (Fedora, openSUSE) | none |
+| `scripts/build-arch.sh` | `target/release/arch/` (Arch Linux, Manjaro), only `x86_64` | none |
 | `scripts/build-flatpak.sh` | `target/release/flatpak/` | `flatpak` |
 
 All scripts compile the program in the same container and share the files in `target/packages`.<br>
-Installing these packages is described in [INSTALL.md](INSTALL.md#6-deb-rpm-and-flatpak-packages).
+Installing these packages is described in [INSTALL.md](INSTALL.md#6-deb-rpm-arch-linux-and-flatpak-packages).
 
 ## Version number
 

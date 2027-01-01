@@ -195,3 +195,13 @@ These are the defaults. You can change them in **Settings → Shortcuts** with a
 - Files from outside the project (e.g. ESP-IDF headers) open as read-only.
 - Ctrl+Z does not undo a rename in files that were not open, but their previous versions are in the local history.
 - The program has been tested on Linux. Code for Windows and macOS exists but has not been tested.
+
+## License
+
+The program and its source code are available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- You may download, compile, use and change the program for free, and use its code in your own noncommercial projects.
+- You may not sell the program or its code, or use them for commercial purposes.
+- If you pass on the program or any part of its code, include the license and the `Required Notice` line from it.
+
+This is only a summary, the text in [LICENSE.md](LICENSE.md) is binding. <br>The fonts in `assets` and the libraries used by the program have their own licenses.

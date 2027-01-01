@@ -18,7 +18,7 @@ Name: controllercodestudio
 Version: $PACKAGE_VERSION
 Release: 1
 Summary: IDE for ESP32 microcontrollers based on ESP-IDF
-License: LicenseRef-Not-Specified
+License: PolyForm-Noncommercial-1.0.0
 URL: https://github.com/endriuh/ControllerCodeStudio
 Requires: libxkbcommon.so.0()(64bit)
 Requires: libxkbcommon-x11.so.0()(64bit)

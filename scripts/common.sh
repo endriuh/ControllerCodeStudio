@@ -67,12 +67,12 @@ StartupWMClass=$NAME
 DESKTOP
 }
 
-# install_files <prefix> <icon>: the program, its icons and the font licenses.
+# install_files <prefix> <icon>: the program, its icons, its license and the font licenses.
 install_files() {
     install -D -m 755 "$PROGRAM" "$1/bin/$NAME"
     install -D -m 644 "$ROOT/assets/icon.png" "$1/share/icons/hicolor/256x256/apps/$2.png"
     install -D -m 644 "$ROOT/assets/icon.svg" "$1/share/icons/hicolor/scalable/apps/$2.svg"
-    install -D -m 644 -t "$1/share/doc/$NAME" "$ROOT"/assets/*-OFL.txt "$ROOT"/assets/*-UFL.txt
+    install -D -m 644 -t "$1/share/doc/$NAME" "$ROOT/LICENSE.md" "$ROOT"/assets/*-OFL.txt "$ROOT"/assets/*-UFL.txt
 }
 
 # install_system <root>: files of a package installed in /usr. The system itself registers the file type and the menu entry.

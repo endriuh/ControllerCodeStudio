@@ -4,6 +4,7 @@ name = "ControllerCodeStudio"
 version = "0.0.0"
 edition = "2024"
 description = "IDE for ESP32 microcontrollers based on ESP-IDF"
+license-file = "LICENSE.md"
 
 [lib]
 name = "controller_code_studio"

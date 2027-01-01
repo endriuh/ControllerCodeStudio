@@ -90,6 +90,26 @@ chmod +x ControllerCodeStudio-*.AppImage
 - If the system reports a problem with FUSE, install the `fuse3` package or add the `--appimage-extract-and-run` option.
 - Building your own AppImage is described in [COMPILATION.md](COMPILATION.md#appimage-linux).
 
+### 6. deb, rpm and Flatpak packages
+
+For now only the AppImage is published. If you built another package yourself, install it with one of these commands:
+
+```sh
+# Debian, Ubuntu and derivatives:
+sudo apt install ./ControllerCodeStudio-*.deb
+# Fedora:
+sudo dnf install ./ControllerCodeStudio-*.rpm
+# Flatpak:
+flatpak install ./ControllerCodeStudio-*.flatpak
+```
+
+Flatpak also downloads `org.freedesktop.Sdk`, because it contains the programs needed by ESP-IDF.
+
+### 7. Location of the settings
+
+Every version of the program (built from source, AppImage, deb, rpm and Flatpak) keeps its settings in `~/.config/ControllerCodeStudio`,
+so all of them share the same settings.
+
 # Windows
 
 Enter the commands in PowerShell.

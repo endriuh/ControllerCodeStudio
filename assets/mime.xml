@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ccsproj">
+    <comment>ControllerCodeStudio project</comment>
+    <comment xml:lang="pl">Projekt ControllerCodeStudio</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="application-x-ccsproj"/>
+    <generic-icon name="application-x-ccsproj"/>
+    <glob pattern="*.ccsproj"/>
+  </mime-type>
+</mime-info>

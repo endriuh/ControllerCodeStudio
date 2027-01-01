@@ -16,11 +16,24 @@ The finished file is `target/release/AppImage/ControllerCodeStudio-<version>-<ar
 - The script needs `podman` or `docker`, `curl` and an internet connection for the first build.
 - The program is compiled in a Debian 11 container, so it also starts on older distributions (glibc 2.31 or newer).
 - The first build takes more than 10 minutes, and the next ones are faster.<br>
-  Downloaded and compiled files are kept in `target/appimage`, which can be safely deleted.
+  Downloaded and compiled files are kept in `target/packages`, which can be safely deleted.
 - The package is built for the architecture of your computer (`x86_64` or `aarch64`).
+
+## Other packages (Linux)
+
+For now only the AppImage is published, but the scripts for other packages are ready:
+
+| Script | Result | Additional requirements |
+|---|---|---|
+| `scripts/build-deb.sh` | `target/release/deb/` (Debian, Ubuntu, Mint) | none |
+| `scripts/build-rpm.sh` | `target/release/rpm/` (Fedora, openSUSE) | none |
+| `scripts/build-flatpak.sh` | `target/release/flatpak/` | `flatpak` |
+
+All scripts compile the program in the same container and share the files in `target/packages`.<br>
+Installing these packages is described in [INSTALL.md](INSTALL.md#6-deb-rpm-and-flatpak-packages).
 
 ## Version number
 
 The version is stored only in `version.txt`, e.g. `1.0.0`.<br>
-The program shows it on the start screen and with `--version`, and the script uses it in the name of the AppImage.<br>
+The program shows it on the start screen and with `--version`, and the scripts use it in the names of the packages.<br>
 After changing it, build the program again.

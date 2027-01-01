@@ -16,6 +16,10 @@ pub fn ensure() -> Result<bool, String> {
     let Some(package) = Package::current() else { return Ok(false) };
     // Flatpak has the association in its own package and cannot change system settings.
     let (Package::Plain(exe) | Package::AppImage(exe)) = &package else { return Ok(false) };
+    // A `.deb` or `.rpm` package registers the files itself; our entry would stay after it is uninstalled.
+    if exe.starts_with("/usr") && Path::new("/usr/share/applications").join(DESKTOP).is_file() {
+        return Ok(false);
+    }
     if cfg!(windows) {
         windows(&dirs::data_local_dir().unwrap_or_default(), exe)
     } else if cfg!(target_os = "linux") {
@@ -78,27 +82,12 @@ fn write_files(data: &Path, package: &Package) -> std::io::Result<bool> {
     // We change the entry only when it points to a program that no longer exists.
     let keep = old.lines().find_map(|l| l.strip_prefix("X-CCS-Path=")).is_some_and(|p| Path::new(p).is_file());
     let entry = if keep { old } else { package.desktop_entry() };
-    // `generic-icon` is ours too: GTK prefers a generic icon from the user's theme to ours from `hicolor`.
-    let mime = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="{MIME}">
-    <comment>ControllerCodeStudio project</comment>
-    <comment xml:lang="pl">Projekt ControllerCodeStudio</comment>
-    <sub-class-of type="application/json"/>
-    <icon name="{FILE_ICON}"/>
-    <generic-icon name="{FILE_ICON}"/>
-    <glob pattern="*.{}"/>
-  </mime-type>
-</mime-info>
-"#,
-        project::EXT
-    );
+    // In the file type `generic-icon` is ours too: GTK prefers a generic icon from the user's theme to ours from `hicolor`.
     let icons = data.join("icons/hicolor");
     let file_icon = icons.join(format!("scalable/mimetypes/{FILE_ICON}.svg"));
     let mut changed = write_app_icon(data)?;
     let files: [(PathBuf, &[u8]); 3] = [
-        (data.join("mime/packages/controllercodestudio.xml"), mime.as_bytes()),
+        (data.join("mime/packages/controllercodestudio.xml"), include_bytes!("../assets/mime.xml")),
         (file_icon.clone(), include_bytes!("../assets/project.svg")),
         (desktop, entry.as_bytes()),
     ];

@@ -34,6 +34,7 @@ pub enum Tab {
     Search,
     Git,
     Debug,
+    Ai,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +96,8 @@ pub enum Msg {
     /// A created shortcut to the program.
     Launcher(Result<crate::launcher::Created, String>),
     FolderOpened(Result<(), String>),
+    /// The conversation to resume in the “AI” chat started at the given time.
+    AiSession(SystemTime, crate::ai::Session),
     /// Someone started the program a second time, possibly with a project.
     SecondStart(Option<PathBuf>),
     Env(PathBuf, Result<Env, String>),
@@ -334,6 +337,8 @@ pub struct App {
     /// The size of the most recently built program.
     pub size: Option<crate::size::Report>,
     pub shell: Option<Terminal>,
+    /// The assistant started in the “AI” tab.
+    pub ai: Option<crate::ai::Chat>,
     pub focus_terminal: bool,
     /// Whether the MenuConfig task has its window.
     pub menuconfig_open: bool,
@@ -475,6 +480,7 @@ impl App {
             resetting: false,
             size: None,
             shell: None,
+            ai: None,
             focus_terminal: false,
             menuconfig_open: false,
             tab: Tab::Build,
@@ -610,6 +616,7 @@ impl App {
             Tab::Search => Some(&mut self.search_open),
             Tab::Git => Some(&mut self.git_open),
             Tab::Debug => Some(&mut self.debug_open),
+            Tab::Ai => Some(&mut self.panel_tabs.ai),
         }
     }
 
@@ -780,6 +787,7 @@ impl App {
         self.next_task = None;
         self.size = None;
         self.shell = None;
+        self.ai = None;
         self.env = None;
         self.env_error = None;
         self.env_loading = false;
@@ -2774,6 +2782,7 @@ impl App {
         self.task_finished();
         self.debug_poll();
         self.git_poll();
+        self.ai_tick();
         // The menuconfig text was in its window, so nothing stays in the console after it is closed.
         if !self.menuconfig_open && self.task.as_ref().is_some_and(|t| t.kind == TaskKind::Menuconfig && t.handled) {
             self.task = None;
@@ -2951,6 +2960,7 @@ impl App {
                 }
             }
             Msg::ProjectRenamed(old, r) => self.project_renamed(&old, r),
+            Msg::AiSession(since, session) => self.resume_ai(since, session),
             Msg::Launcher(Ok(c)) => {
                 let file = c.file.display();
                 self.toast(if c.new { tr!("launcher.created", file) } else { tr!("launcher.exists", file) }, false);

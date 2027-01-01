@@ -123,6 +123,7 @@ pub enum SettingsPage {
     Style,
     Warnings,
     Shortcuts,
+    Ai,
     Esp,
     Esp8266,
 }
@@ -140,6 +141,7 @@ impl SettingsPage {
             Self::Style => tr!("settings.style"),
             Self::Warnings => tr!("settings.warnings"),
             Self::Shortcuts => tr!("settings.shortcuts"),
+            Self::Ai => "AI",
             Self::Esp => Family::Esp32.name(),
             Self::Esp8266 => Family::Esp8266.name(),
         }
@@ -156,6 +158,7 @@ impl SettingsPage {
                     style: s.style.clone(),
                     warnings: s.warnings.clone(),
                     shortcuts: s.shortcuts.clone(),
+                    ai: s.ai.clone(),
                     ..d
                 };
                 with_options(&s, &keep)
@@ -164,6 +167,7 @@ impl SettingsPage {
             Self::Style => Settings { style: d.style, ..s },
             Self::Warnings => Settings { warnings: d.warnings, ..s },
             Self::Shortcuts => Settings { shortcuts: d.shortcuts, ..s },
+            Self::Ai => Settings { ai: d.ai, ..s },
             Self::Esp | Self::Esp8266 => s,
         }
     }
@@ -955,6 +959,7 @@ fn with_options(base: &Settings, from: &Settings) -> Settings {
         style: from.style.clone(),
         warnings: from.warnings.clone(),
         shortcuts: from.shortcuts.clone(),
+        ai: from.ai.clone(),
         ..base.clone()
     }
 }
@@ -1010,6 +1015,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                     });
                 }
                 button(ui, SettingsPage::Shortcuts);
+                button(ui, SettingsPage::Ai);
                 button(ui, SettingsPage::Esp);
                 button(ui, SettingsPage::Esp8266);
                 if editor {
@@ -1038,6 +1044,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 SettingsPage::Style => pages::style(ui, &mut w.options, crate::style::project_file(&app.dir()).as_deref()),
                 SettingsPage::Warnings => pages::warnings(ui, &mut w.options),
                 SettingsPage::Shortcuts => {}
+                SettingsPage::Ai => crate::ai::page(ui, &mut w.options.ai),
                 SettingsPage::Esp | SettingsPage::Esp8266 => {
                     let started = idf_page(app, ui, w.manager());
                     // The window makes way for the console, but not at the cost of unsaved changes.

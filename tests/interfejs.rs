@@ -3115,6 +3115,121 @@ fn panel_tabs_close_and_reopen() {
     assert!(h.state().tab == Tab::Build && h.query_by_label("Problems").is_none());
 }
 
+/// The “AI” tab is hidden at first. The chat is visible only while the assistant runs, and another permission restarts it at once.
+#[cfg(unix)]
+#[test]
+fn ai_tab_starts_and_stops_the_assistant() {
+    use controller_code_studio::{ai::Agent, settings::Settings};
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let agent = t.path().join("agent");
+    std::fs::write(&agent, "#!/bin/sh\necho \"started: $*\"\nwhile read -r line; do\n  [ \"$line\" = /exit ] && exit 0\n  [ \"$line\" = fail ] && exit 3\n  echo \"answer: $line\"\ndone\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = t.path().join("cfg");
+    let mut h = harness(&cfg);
+    for a in Agent::ALL {
+        h.state_mut().settings.ai.options_mut(a).command = agent.display().to_string();
+    }
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().toasts.clear();
+    h.run_steps(3);
+    assert!(h.query_by_label("AI").is_none());
+    // The toolbar has its own “Stop”.
+    let stops = |h: &H| h.query_all_by_label("Stop").count();
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    h.get_by_label("AI").click();
+    h.run_steps(3);
+    shot(&mut h, "ai-opened");
+    assert_eq!(h.state().tab, Tab::Ai);
+    assert!(h.query_by_label("Start").is_some() && stops(&h) == 1);
+    wait(&mut h, "environment", 60, |h| !h.state().env_loading);
+    h.run_steps(3);
+    shot(&mut h, "ai-stopped");
+
+    // A narrow console wraps the long command line.
+    let text = |h: &H| h.state().ai.as_ref().map(|c| c.term.text().replace('\n', "")).unwrap_or_default();
+    h.get_by_label("Start").click();
+    wait(&mut h, "start", 10, |h| text(h).contains("--permission-mode manual"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Start").is_none() && stops(&h) == 2);
+    // The chat gets the keys right away, and there is no shell prompt in it.
+    assert!(text(&h).starts_with("started:"), "{}", text(&h));
+    h.event(egui::Event::Text("hello".into()));
+    h.key_press(Key::Enter);
+    wait(&mut h, "answer", 10, |h| text(h).contains("answer: hello"));
+    shot(&mut h, "ai-chat");
+
+    // The list goes from the weakest permission to the strongest.
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(3);
+    shot(&mut h, "ai-permissions");
+    let top = |name: &str| h.query_all_by_label(name).next().unwrap().rect().top();
+    assert!(top("Plan only (read-only)") < top("Accept file edits") && top("Accept file edits") < top("Bypass permissions (no questions)"));
+    h.get_by_label("Bypass permissions (no questions)").click();
+    wait(&mut h, "restart", 10, |h| text(h).contains("--dangerously-skip-permissions"));
+    h.run_steps(3);
+    assert!(stops(&h) == 2);
+    let saved = Settings::load(&cfg);
+    assert_eq!(saved.ai.options(Agent::Claude).permission(Agent::Claude).id, "bypass");
+    assert!(saved.panel_tabs.ai);
+
+    h.query_all_by_label("Stop").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().ai.is_none() && h.query_by_label("Start").is_some());
+    // The assistant may also end by itself; after an error its message stays.
+    for (line, hidden) in [("/exit", true), ("fail", false)] {
+        h.get_by_label("Start").click();
+        wait(&mut h, "second start", 10, |h| text(h).contains("--dangerously-skip-permissions"));
+        h.run_steps(2);
+        h.event(egui::Event::Text(line.into()));
+        h.key_press(Key::Enter);
+        wait(&mut h, "end", 10, |h| h.state().ai.as_ref().is_none_or(|c| !c.active()));
+        h.run_steps(3);
+        assert!(h.state().ai.is_none() == hidden && h.query_by_label("Start").is_some(), "{line}");
+    }
+
+    // Without the program there is only a message.
+    h.state_mut().settings.ai.options_mut(Agent::Claude).command = "/no/such/program".into();
+    h.get_by_label("Start").click();
+    h.run_steps(3);
+    assert!(h.state().ai.is_none() && h.state().toasts.iter().any(|t| t.text.contains("/no/such/program")));
+}
+
+#[test]
+fn ai_settings_choose_the_assistant() {
+    use controller_code_studio::ai::Agent;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().settings_dialog();
+    h.run_steps(3);
+    assert!(h.get_by_label("AI").rect().bottom() <= h.get_by_label("ESP32").rect().top());
+    h.get_by_label("AI").click();
+    h.run_steps(3);
+    shot(&mut h, "settings-ai");
+    let top = |h: &H, name: &str| h.query_all_by_label(name).next().unwrap().rect().top();
+    assert!(top(&h, "Claude Code") < top(&h, "ChatGPT") && top(&h, "ChatGPT") < top(&h, "Gemini"));
+    let chosen = |h: &H| h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().rect();
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().scroll_to_me();
+    h.run_steps(8);
+    shot(&mut h, "settings-ai-end");
+    assert!(chosen(&h).top() > top(&h, "Gemini"), "the choice is at the end");
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().click();
+    h.run_steps(3);
+    h.query_all_by_label("Gemini").last().unwrap().click();
+    h.run_steps(3);
+    save_settings(&mut h);
+    assert_eq!(h.state().settings.ai.agent, Agent::Gemini);
+    h.state_mut().open_tab(Tab::Ai);
+    h.run_steps(3);
+    assert!(h.query_by_label("Gemini").is_some());
+}
+
 /// The result of reloading CMake has its own tab and does not disappear after the next task, just like the result in the console.
 #[cfg(unix)]
 #[test]

@@ -580,6 +580,7 @@ impl Terminal {
                         painter.circle_filled(Pos2::new(x + cw * (0.3 + 0.4 * dx), y + ch * (0.2 + 0.2 * dy)), cw * 0.13, style.0);
                     }
                 } else if !text.trim().is_empty() {
+                    let text = if text.is_ascii() { text } else { ui.fonts_mut(|f| drawable(&text, |c| f.has_glyph(&font, c))) };
                     painter.text(Pos2::new(x, y), egui::Align2::LEFT_TOP, text, font.clone(), style.0);
                 }
             }
@@ -967,6 +968,18 @@ fn braille_dots(text: &str) -> Option<impl Iterator<Item = (f32, f32)> + use<>> 
     Some(at.into_iter().enumerate().filter(move |(i, _)| bits >> i & 1 == 1).map(|(_, p)| p))
 }
 
+/// The text without characters missing from the fonts. Claude Code draws its activity indicator with asterisks of various shapes.
+fn drawable(text: &str, mut has: impl FnMut(char) -> bool) -> String {
+    let stand_in = |c| match c {
+        _ if has(c) => Some(c),
+        // Only chooses the look of the previous character.
+        '\u{FE00}'..='\u{FE0F}' => None,
+        '\u{2722}'..='\u{274B}' => Some('*'),
+        _ => Some('?'),
+    };
+    text.chars().filter_map(stand_in).collect()
+}
+
 /// Recognizes GCC messages: `file:line:column: error: message`.
 pub fn parse_problem(line: &str, cwd: &Path) -> Option<Problem> {
     let (at, len, severity) = [
@@ -1017,6 +1030,12 @@ mod tests {
         assert_eq!(p.message, "expected ';'");
         assert_eq!(parse_problem("a.c:3: warning: x", &root).unwrap().line, 3);
         assert!(parse_problem("ninja: error: loading", &root).is_none());
+    }
+
+    #[test]
+    fn characters_missing_from_the_fonts_are_replaced() {
+        let draw = |text: &str| drawable(text, |c| c == 'ą');
+        assert_eq!(["ą", "✢", "✻", "漢", "ą\u{FE0F}"].map(draw), ["ą", "*", "*", "?", "ą"]);
     }
 
     #[test]

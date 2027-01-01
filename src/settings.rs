@@ -1,5 +1,6 @@
 //! Global program settings (shared by all projects).
 
+use crate::ai::AiSettings;
 use crate::highlight::Colors;
 use crate::naming::Warnings;
 use crate::shortcuts::Shortcuts;
@@ -30,11 +31,12 @@ pub struct PanelTabs {
     pub terminal: bool,
     pub problems: bool,
     pub symbols: bool,
+    pub ai: bool,
 }
 
 impl Default for PanelTabs {
     fn default() -> Self {
-        Self { cmake: true, terminal: true, problems: true, symbols: true }
+        Self { cmake: true, terminal: true, problems: true, symbols: true, ai: false }
     }
 }
 
@@ -87,6 +89,7 @@ pub struct Settings {
     pub style: CodeStyle,
     pub warnings: Warnings,
     pub shortcuts: Shortcuts,
+    pub ai: AiSettings,
     /// The directory the settings were loaded from.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -128,6 +131,7 @@ impl Default for Settings {
             style: CodeStyle::default(),
             warnings: Warnings::default(),
             shortcuts: Shortcuts::default(),
+            ai: AiSettings::default(),
             dir: PathBuf::new(),
         }
     }

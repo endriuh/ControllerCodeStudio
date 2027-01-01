@@ -1,6 +1,7 @@
 // The `tr!` macro must be known to the other modules, so this one is first.
 #[macro_use]
 pub mod lang;
+pub mod ai;
 pub mod app;
 pub mod assoc;
 pub mod blocks;

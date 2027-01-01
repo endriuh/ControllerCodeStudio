@@ -208,6 +208,21 @@ on disk. Default installation location:
 | Linux, macOS | `~/.espressif` |
 | Windows | `C:\Espressif` |
 
+### AI assistants
+
+The “AI” tab needs at least one of these programs, and each of them asks you to log in when it is first started:
+
+```sh
+# Claude Code
+curl -fsSL https://claude.ai/install.sh | bash
+# ChatGPT (Codex), requires Node.js
+npm install -g @openai/codex
+# Gemini, requires Node.js
+npm install -g @google/gemini-cli
+```
+
+If the program is installed in an unusual place, enter its path in Settings → AI.
+
 ### ESP8266 (D1, D1 mini, NodeMCU)
 
 Open **Tools → ESP8266** and click **Install**. <br>The program downloads ESP8266_RTOS_SDK, its compiler, the Python packages and clangd, about 500 MB in total,

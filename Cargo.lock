@@ -20,6 +20,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "shell-words",
  "tempfile",
  "ureq",
  "vt100",

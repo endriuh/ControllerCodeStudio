@@ -681,6 +681,7 @@ impl App {
                     (Tab::Symbols, tr!("panel.symbols")),
                     (Tab::Git, "Git"),
                     (Tab::Debug, "Debug"),
+                    (Tab::Ai, "AI"),
                 ] {
                     let mut on = self.tab_open(tab);
                     if !ui.checkbox(&mut on, label).clicked() {
@@ -689,7 +690,7 @@ impl App {
                     if on {
                         self.open_tab(tab);
                         self.show_bottom = true;
-                        self.focus_terminal = tab == Tab::Shell;
+                        self.focus_terminal = matches!(tab, Tab::Shell | Tab::Ai);
                     } else {
                         self.close_tab(tab);
                     }
@@ -1500,6 +1501,7 @@ impl App {
             Tab::Search => self.search_panel(ui),
             Tab::Git => self.git_panel(ui),
             Tab::Debug => self.debug_panel(ui),
+            Tab::Ai => self.ai_panel(ui),
         }
     }
 
@@ -1528,6 +1530,7 @@ impl App {
                     (Tab::Search, tr!("panel.search").into()),
                     (Tab::Git, "Git".into()),
                     (Tab::Debug, "Debug".into()),
+                    (Tab::Ai, "AI".into()),
                 ];
                 tabs.retain(|(t, _)| self.tab_open(*t));
                 // When the tabs do not fit next to the console buttons, only the selected one has room for ✖.
@@ -1567,7 +1570,7 @@ impl App {
                     };
                     if r.clicked() {
                         self.tab = t;
-                        self.focus_terminal = matches!(t, Tab::Shell | Tab::Build | Tab::Cmake);
+                        self.focus_terminal = matches!(t, Tab::Shell | Tab::Build | Tab::Cmake | Tab::Ai);
                     }
                 }
                 *ui.spacing_mut() = old;

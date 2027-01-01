@@ -66,6 +66,45 @@ pub fn unified(base: &str, text: &str) -> Vec<String> {
     out
 }
 
+/// A row of the side-by-side view, with line numbers counted from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Same(usize, usize),
+    /// The side that has no such line is `None`.
+    Changed(Option<usize>, Option<usize>),
+    /// Hidden unchanged lines: how many.
+    Skipped(usize),
+}
+
+/// Rows of the side-by-side view and the numbers of the rows where the differences start. With `around` only that many unchanged
+/// lines stay next to every difference.
+pub fn side_by_side(old: &[&str], new: &[&str], around: Option<usize>) -> (Vec<Row>, Vec<usize>) {
+    let all = differences(old, new);
+    let (mut rows, mut starts) = (vec![], vec![]);
+    let (mut x, mut y) = (0, 0);
+    for i in 0..=all.len() {
+        let (a, b) = all.get(i).cloned().unwrap_or((old.len()..old.len(), new.len()..new.len()));
+        let same = a.start - x;
+        let head = around.map_or(same, |n| if i == 0 { 0 } else { n });
+        let tail = around.map_or(0, |n| if i == all.len() { 0 } else { n });
+        // Hiding a single line would not save any space.
+        let hidden = Some(same.saturating_sub(head.saturating_add(tail))).filter(|n| *n > 1);
+        for k in 0..same {
+            match hidden {
+                Some(n) if k == head => rows.push(Row::Skipped(n)),
+                Some(n) if k > head && k < head + n => {}
+                _ => rows.push(Row::Same(x + k, y + k)),
+            }
+        }
+        if i < all.len() {
+            starts.push(rows.len());
+            rows.extend((0..a.len().max(b.len())).map(|k| Row::Changed((k < a.len()).then_some(a.start + k), (k < b.len()).then_some(b.start + k))));
+        }
+        (x, y) = (a.end, b.end);
+    }
+    (rows, starts)
+}
+
 /// Moves line numbers from the text `old` to `new`. Lines that no longer exist disappear from the list.
 pub fn move_lines<T>(old: &str, new: &str, items: &mut Vec<T>, line: impl Fn(&mut T) -> &mut usize) {
     let (old, new): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
@@ -239,6 +278,25 @@ pub fn merges(text: &str) -> Vec<Merge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_by_side_pairs_lines_and_hides_the_rest() {
+        let old: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let mut new = old.clone();
+        new[10] = "x".into();
+        new.insert(11, "y".into());
+        let (old, new): (Vec<_>, Vec<_>) = (old.iter().map(String::as_str).collect(), new.iter().map(String::as_str).collect());
+        let (rows, starts) = side_by_side(&old, &new, Some(2));
+        let expected = [
+            Row::Skipped(8), Row::Same(8, 8), Row::Same(9, 9), Row::Changed(Some(10), Some(10)), Row::Changed(None, Some(11)),
+            Row::Same(11, 12), Row::Same(12, 13), Row::Skipped(7),
+        ];
+        assert_eq!((rows.as_slice(), starts), (&expected[..], vec![3]));
+        let (rows, starts) = side_by_side(&old, &new, None);
+        assert_eq!((rows.len(), starts), (21, vec![10]));
+        assert_eq!(side_by_side(&old, &old, Some(2)), (vec![Row::Skipped(20)], vec![]));
+        assert_eq!(side_by_side(&[], &["a"], Some(2)), (vec![Row::Changed(None, Some(0))], vec![0]));
+    }
 
     #[test]
     fn lines_follow_their_text() {

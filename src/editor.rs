@@ -26,7 +26,7 @@ use std::time::Instant;
 
 const MAX_OPEN: u64 = 8 << 20;
 /// Larger files are shown without colors.
-const MAX_HIGHLIGHT: usize = 1 << 20;
+pub(crate) const MAX_HIGHLIGHT: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {

@@ -1,7 +1,7 @@
 //! Git commands without the interface. The functions wait for `git`, so they are called in a thread (`App::job`). Network commands run in
 //! the terminal (`git_ui.rs`), because they may ask for a password.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -380,6 +380,54 @@ pub fn base(root: &Path, path: &Path) -> Option<String> {
     Some(if text.contains('\r') { text.replace("\r\n", "\n") } else { text })
 }
 
+/// The text of a file from the last commit and from the disk; a side without the file is empty.
+pub fn sides(root: &Path, path: &Path) -> Result<(String, String), String> {
+    if path.is_dir() {
+        // A submodule: Git describes its change with commit hashes.
+        return diff(root, "", path).map(|t| (String::new(), t));
+    }
+    let old = base(root, path).unwrap_or_default();
+    let link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    let data = if link { std::fs::read_link(path).map(|t| t.to_string_lossy().into_owned().into_bytes()) } else { std::fs::read(path) };
+    let data = match data {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if data.contains(&0) || old.contains('\0') {
+        return Err(tr!("git.binary").into());
+    }
+    if data.len().max(old.len()) > MAX_TEXT {
+        return Err(tr!("git.too_long").into());
+    }
+    Ok((old, String::from_utf8_lossy(&data).replace("\r\n", "\n")))
+}
+
+/// Files changed by every given commit; for a merge, compared with its first parent.
+pub fn files_of(root: &Path, hashes: &[String]) -> Result<HashMap<String, Vec<Change>>, String> {
+    let mut all: HashMap<String, Vec<Change>> = HashMap::new();
+    if hashes.is_empty() {
+        return Ok(all);
+    }
+    let args = [
+        "log", "--stdin", "--no-walk=unsorted", "--first-parent", "-m", "-z", "--name-status", "--no-renames", "--no-show-signature",
+        "--no-ext-diff", "--format=%x1e%H",
+    ];
+    let text = result(exec(root, &args, Some((hashes.join("\n") + "\n").as_bytes()))?)?;
+    let mut hash = String::new();
+    let mut parts = text.split('\0');
+    while let Some(part) = parts.next() {
+        let part = part.trim_start_matches('\n');
+        if let Some(h) = part.strip_prefix('\x1e') {
+            hash = h.to_owned();
+            all.entry(hash.clone()).or_default();
+        } else if let (Some(work), Some(path)) = (part.chars().next(), parts.next()) {
+            all.entry(hash.clone()).or_default().push(Change { path: path.to_owned(), index: ' ', work });
+        }
+    }
+    Ok(all)
+}
+
 // ------------------------------------------------------------ changes
 
 /// Files with a conflict in which `<<<<<<<` markers remain.
@@ -412,14 +460,30 @@ pub fn set_user(root: &Path, name: &str, email: &str) -> Result<(), String> {
     run(root, &["config", "user.email", value(email)?]).map(drop)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CommitOptions {
+    pub amend: bool,
+    /// Adds the `Signed-off-by` line.
+    pub sign_off: bool,
+    /// `Name <e-mail>` when the author is someone else than the user; otherwise empty.
+    pub author: String,
+}
+
 /// Commits only the indicated files; others, added to the index earlier, stay in it.
-pub fn commit(root: &Path, message: &str, selected: &BTreeSet<String>, amend: bool) -> Result<(), String> {
+pub fn commit(root: &Path, message: &str, selected: &BTreeSet<String>, options: &CommitOptions) -> Result<(), String> {
     let files: Vec<Change> = changes(root)?.into_iter().filter(|c| selected.contains(&c.path)).collect();
     unresolved(root, &files)?;
     stage(root, &files)?;
     let mut args = vec!["commit", "-m", message];
-    if amend {
+    if options.amend {
         args.push("--amend");
+    }
+    if options.sign_off {
+        args.push("--signoff");
+    }
+    let author = format!("--author={}", options.author.trim());
+    if !options.author.trim().is_empty() {
+        args.push(&author);
     }
     // A merge cannot be committed in part.
     if state(&git_dir(root)).is_some() {
@@ -750,21 +814,50 @@ mod tests {
         write(&root, "*", "1\n");
         write(&root, "żółw file", "completely different content\n");
         assert!(diff(&root, "", &root.join("a")).unwrap().contains("+1"), "before the first commit");
-        commit(&root, "first", &set(&["*"]), false).unwrap();
+        commit(&root, "first", &set(&["*"]), &Default::default()).unwrap();
         assert_eq!(state_of(&root), [(".gitignore", '?'), ("a", '?'), ("żółw file", '?')].map(|(p, c)| (p.to_owned(), c)));
-        commit(&root, "# rest", &set(&["a", "żółw file", ".gitignore"]), false).unwrap();
+        commit(&root, "# rest", &set(&["a", "żółw file", ".gitignore"]), &Default::default()).unwrap();
         assert!(changes(&root).unwrap().is_empty());
         // Deleted ones, also already from the index, and an amended last commit.
         run(&root, &["rm", "-q", "a"]).unwrap();
         std::fs::remove_file(root.join("*")).unwrap();
-        commit(&root, "deleted", &set(&["a", "*"]), false).unwrap();
-        commit(&root, "deleted files", &set(&[]), true).unwrap();
+        commit(&root, "deleted", &set(&["a", "*"]), &Default::default()).unwrap();
+        commit(&root, "deleted files", &set(&[]), &CommitOptions { amend: true, ..Default::default() }).unwrap();
         let i = info(&root).unwrap();
         assert!(i.changes.is_empty() && i.branch == "main" && i.outgoing.len() == 3);
         assert_eq!(i.recent.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["deleted files", "# rest", "first"]);
         assert_eq!(log(&root, &root.join("żółw file")).unwrap().len(), 1);
         assert!(show_commit(&root, &i.recent[1].hash).unwrap().contains("żółw file"));
         assert!(blame(&root, &root.join("żółw file")).unwrap().contains("Ola"));
+    }
+
+    #[test]
+    fn commit_options_sides_and_files() {
+        let (_t, root) = repo();
+        write(&root, "a", "1\n");
+        write(&root, "b", "1\n");
+        commit(&root, "1", &set(&["a", "b", ".gitignore"]), &Default::default()).unwrap();
+        write(&root, "a", "2\r\n");
+        std::fs::remove_file(root.join("b")).unwrap();
+        std::fs::create_dir(root.join("ż")).unwrap();
+        write(&root, "ż/new", "n\n");
+        assert_eq!(sides(&root, &root.join("a")), Ok(("1\n".into(), "2\n".into())));
+        assert_eq!(sides(&root, &root.join("b")), Ok(("1\n".into(), String::new())));
+        assert_eq!(sides(&root, &root.join("ż/new")), Ok((String::new(), "n\n".into())));
+        std::fs::write(root.join("bin"), b"\0\x01").unwrap();
+        assert!(sides(&root, &root.join("bin")).is_err());
+
+        let options = CommitOptions { sign_off: true, author: "Jan <jan@example.com>".into(), ..Default::default() };
+        commit(&root, "2", &set(&["a", "b", "ż/new"]), &options).unwrap();
+        let i = info(&root).unwrap();
+        assert_eq!(i.recent[0].author, "Jan");
+        assert!(i.last_message.contains("Signed-off-by:"), "{}", i.last_message);
+        let hashes: Vec<_> = i.recent.iter().map(|c| c.hash.clone()).collect();
+        let files = files_of(&root, &hashes).unwrap();
+        let names = |n: usize| files[&hashes[n]].iter().map(|c| (c.letter(), c.path.as_str())).collect::<Vec<_>>();
+        assert_eq!(names(0), [('M', "a"), ('D', "b"), ('A', "ż/new")]);
+        assert_eq!(names(1).len(), 3);
+        assert!(files_of(&root, &[]).unwrap().is_empty());
     }
 
     #[test]
@@ -780,7 +873,7 @@ mod tests {
             // The file date has limited precision.
             std::thread::sleep(std::time::Duration::from_millis(20));
             write(&root, "a", &format!("1\r\n{log}\n"));
-            commit(&root, "x", &set(&["a"]), false).unwrap();
+            commit(&root, "x", &set(&["a"]), &Default::default()).unwrap();
             assert_ne!(stamp(&root).unwrap(), before, "{log}");
             assert_eq!(base(&root, &a).unwrap(), format!("1\n{log}\n"));
         }
@@ -796,7 +889,7 @@ mod tests {
         let (_t, root) = repo();
         write(&root, "a", "1\n");
         write(&root, "b", "1\n");
-        commit(&root, "x", &set(&["a", "b", ".gitignore"]), false).unwrap();
+        commit(&root, "x", &set(&["a", "b", ".gitignore"]), &Default::default()).unwrap();
         write(&root, "a", "2\n");
         std::fs::remove_file(root.join("b")).unwrap();
         write(&root, "fresh", "1\n");
@@ -814,13 +907,13 @@ mod tests {
     fn conflict_is_resolved_or_aborted() {
         let (_t, root) = repo();
         write(&root, "a", "1\n");
-        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        commit(&root, "1", &set(&["a", ".gitignore"]), &Default::default()).unwrap();
         new_branch(&root, "other", "HEAD", true).unwrap();
         write(&root, "a", "2\n");
-        commit(&root, "2", &set(&["a"]), false).unwrap();
+        commit(&root, "2", &set(&["a"]), &Default::default()).unwrap();
         checkout(&root, "main", &info(&root).unwrap()).unwrap();
         write(&root, "a", "3\n");
-        commit(&root, "3", &set(&["a"]), false).unwrap();
+        commit(&root, "3", &set(&["a"]), &Default::default()).unwrap();
 
         assert!(merge(&root, "other", false).is_err());
         assert_eq!(info(&root).unwrap().state, Some("merge"));
@@ -829,16 +922,16 @@ mod tests {
         let i = info(&root).unwrap();
         assert!(i.changes[0].conflict() && !i.merge_message.is_empty());
         // A file with conflict markers must not get into a commit.
-        assert!(commit(&root, "m", &set(&["a"]), false).is_err());
+        assert!(commit(&root, "m", &set(&["a"]), &Default::default()).is_err());
         write(&root, "a", "23\n");
-        commit(&root, "m", &set(&["a"]), false).unwrap();
+        commit(&root, "m", &set(&["a"]), &Default::default()).unwrap();
         assert!(info(&root).unwrap().state.is_none() && changes(&root).unwrap().is_empty());
         delete_branch(&root, "other", false).unwrap();
 
         // The same for a rebase finished with the button.
         new_branch(&root, "second", "HEAD~1", true).unwrap();
         write(&root, "a", "4\n");
-        commit(&root, "4", &set(&["a"]), false).unwrap();
+        commit(&root, "4", &set(&["a"]), &Default::default()).unwrap();
         assert!(!rebasing(&root) && rebase(&root, "main").is_err() && rebasing(&root));
         assert!(resume(&root, "rebase").is_err());
         write(&root, "a", "5\n");
@@ -851,7 +944,7 @@ mod tests {
     fn stash_patch_tag_and_reset() {
         let (t, root) = repo();
         write(&root, "a", "1\n");
-        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        commit(&root, "1", &set(&["a", ".gitignore"]), &Default::default()).unwrap();
         assert!(stash(&root, "", true).is_err(), "there is nothing to stash");
         write(&root, "a", "2\n");
         let patch = t.path().join("changes.patch");
@@ -861,7 +954,7 @@ mod tests {
         unstash(&root, "pop", 0).unwrap();
         rollback(&root, &root.join("a")).unwrap();
         apply_patch(&root, &patch).unwrap();
-        commit(&root, "2", &set(&["a"]), false).unwrap();
+        commit(&root, "2", &set(&["a"]), &Default::default()).unwrap();
         new_tag(&root, "v1", "note", "HEAD~1").unwrap();
         assert!(diff(&root, "v1", &root).unwrap().contains("+2"));
         reset(&root, "hard", "v1").unwrap();
@@ -875,7 +968,7 @@ mod tests {
     fn remote_branch_gets_local_one() {
         let (t, root) = repo();
         write(&root, "a", "1\n");
-        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        commit(&root, "1", &set(&["a", ".gitignore"]), &Default::default()).unwrap();
         let far = t.path().join("remote.git");
         run(t.path(), &["init", "-q", "--bare", "remote.git"]).unwrap();
         add_remote(&root, "origin", &far.to_string_lossy()).unwrap();

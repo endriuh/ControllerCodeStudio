@@ -2,7 +2,9 @@
 //! Merge…) are deliberately the same in every language.
 
 use crate::app::{App, Msg, Pick, Tab};
+use crate::commit_ui::{self, CommitForm, PushForm, Sizes};
 use crate::dialogs::{self, Dialog};
+use crate::diff_view::Diff;
 use crate::git::{self, Change, Commit, Host, Info, Page};
 use crate::icons::{GAP, Icon};
 use crate::shortcuts::Command;
@@ -10,12 +12,12 @@ use crate::terminal::Terminal;
 use crate::text_menu::text_field;
 use crate::ui::{ACCENT, DANGER, row_button, row_list};
 use egui::containers::menu::SubMenuButton;
-use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
-use std::collections::BTreeSet;
+use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-const GREEN: Color32 = Color32::from_rgb(0x4B, 0xA8, 0x58);
-const BLUE: Color32 = Color32::from_rgb(0x36, 0x94, 0xD8);
+pub(crate) const GREEN: Color32 = Color32::from_rgb(0x4B, 0xA8, 0x58);
+pub(crate) const BLUE: Color32 = Color32::from_rgb(0x36, 0x94, 0xD8);
 
 /// Commands from the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,7 +140,10 @@ pub enum Reply {
     Info(PathBuf, Result<Box<Info>, String>),
     Done { root: PathBuf, title: String, result: Result<(), String>, then: Then },
     View(Result<View, String>),
-    Preview { root: PathBuf, file: String, text: Result<String, String> },
+    /// The differences of a file for the “Commit” window.
+    Preview { root: PathBuf, file: String, diff: Result<Box<Diff>, String> },
+    /// Files of the commits in the “Push” window.
+    Files { root: PathBuf, files: Result<HashMap<String, Vec<Change>>, String> },
     Page(Result<String, String>),
     /// The file text from the last commit for which the repository state was given.
     Base { path: PathBuf, stamp: git::Stamp, text: Option<String> },
@@ -180,7 +185,9 @@ pub struct State {
     /// The history to return to from the commit preview.
     back: Option<View>,
     /// The description of a commit not made yet; it survives closing the window.
-    draft: String,
+    pub(crate) draft: String,
+    /// The sizes of the parts of the “Commit” and “Push” windows.
+    pub sizes: Sizes,
     /// The repository the patch file is being chosen for.
     patch: PathBuf,
 }
@@ -197,6 +204,7 @@ impl Default for State {
             view: View::Output,
             back: None,
             draft: String::new(),
+            sizes: Sizes::default(),
             patch: PathBuf::new(),
         }
     }
@@ -231,19 +239,19 @@ impl State {
 }
 
 pub struct Window {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// The file or folder the window was opened for.
-    path: PathBuf,
-    kind: Kind,
+    pub(crate) path: PathBuf,
+    pub(crate) kind: Kind,
     info: Option<Box<Info>>,
     filled: bool,
-    focus: bool,
-    error: Option<String>,
+    pub(crate) focus: bool,
+    pub(crate) error: Option<String>,
 }
 
 pub enum Kind {
-    Commit { message: String, selected: BTreeSet<String>, amend: bool, name: String, email: String, preview: Option<(String, Vec<String>)> },
-    Push { remote: String, target: String, force: bool, tags: bool },
+    Commit(Box<CommitForm>),
+    Push(Box<PushForm>),
     Update { rebase: bool },
     Pull { remote: String, branch: String, rebase: bool },
     Merge { branch: String, no_ff: bool },
@@ -266,8 +274,8 @@ pub enum Kind {
 impl Kind {
     fn title(&self) -> &'static str {
         match self {
-            Self::Commit { .. } => Act::Commit,
-            Self::Push { .. } => Act::Push,
+            Self::Commit(_) => Act::Commit,
+            Self::Push(_) => Act::Push,
             Self::Update { .. } => Act::Update,
             Self::Pull { .. } => Act::Pull,
             Self::Merge { .. } => Act::Merge,
@@ -318,7 +326,8 @@ impl Window {
             i.upstream.clone().unwrap_or_else(|| (first.map(|(n, _)| n.clone()).unwrap_or_default(), i.branch.clone()))
         };
         match &mut self.kind {
-            Kind::Commit { message, selected, name, email, preview, .. } => {
+            Kind::Commit(form) => {
+                let CommitForm { message, selected, name, email, preview, .. } = &mut **form;
                 if first {
                     // New files must be selected by the user, unless the window concerns that very file.
                     let wanted = |c: &&Change| {
@@ -333,11 +342,18 @@ impl Window {
                     }
                 }
                 selected.retain(|s| i.changes.iter().any(|c| c.path == *s));
-                if preview.as_ref().is_some_and(|(f, _)| !i.changes.iter().any(|c| c.path == *f)) {
-                    *preview = None;
+                preview.take_if(|p| !i.changes.iter().any(|c| c.path == p.file));
+                if let Some(p) = preview {
+                    // The file may have changed too.
+                    p.asked = false;
                 }
             }
-            Kind::Push { remote, target, .. } if first => (*remote, *target) = default_remote(),
+            Kind::Push(form) => {
+                if first {
+                    (form.remote, form.target) = default_remote();
+                }
+                form.asked = false;
+            }
             Kind::Pull { remote, branch, .. } if first => (*remote, *branch) = default_remote(),
             Kind::Branches { selected, force } if !i.branches.contains(selected) && !i.remote_branches.contains(selected) => {
                 selected.clone_from(&i.branch);
@@ -372,15 +388,8 @@ impl App {
         let Some(root) = git::root_of(&path) else { return self.toast(tr!("git.no_repo"), true) };
         let head = || "HEAD".to_owned();
         let kind = match act {
-            Act::Commit => Kind::Commit {
-                message: self.git.draft.clone(),
-                selected: BTreeSet::new(),
-                amend: false,
-                name: String::new(),
-                email: String::new(),
-                preview: None,
-            },
-            Act::Push => Kind::Push { remote: String::new(), target: String::new(), force: false, tags: false },
+            Act::Commit => Kind::Commit(Box::new(CommitForm { message: self.git.draft.clone(), ..Default::default() })),
+            Act::Push => Kind::Push(Box::default()),
             Act::Update => Kind::Update { rebase: false },
             Act::Pull => Kind::Pull { remote: String::new(), branch: String::new(), rebase: false },
             Act::Merge => Kind::Merge { branch: String::new(), no_ff: false },
@@ -447,7 +456,7 @@ impl App {
         self.dialog = Some(Dialog::Git(Box::new(w)));
     }
 
-    fn git_info(&self, root: &Path) {
+    pub(crate) fn git_info(&self, root: &Path) {
         let root = root.to_owned();
         self.job(move || {
             let info = git::info(&root).map(Box::new);
@@ -460,7 +469,7 @@ impl App {
     }
 
     /// A command that changes the repository; only one runs at a time.
-    fn git_run(&mut self, root: &Path, title: &str, then: Then, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    pub(crate) fn git_run(&mut self, root: &Path, title: &str, then: Then, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
         if self.git.busy || self.git.running() {
             return self.toast(tr!("git.busy"), true);
         }
@@ -470,7 +479,7 @@ impl App {
     }
 
     /// A network command in the “Git” tab: a password question can be answered there.
-    fn git_terminal(&mut self, title: &str, dir: &Path, args: &[&str], cloned: Option<PathBuf>) {
+    pub(crate) fn git_terminal(&mut self, title: &str, dir: &Path, args: &[&str], cloned: Option<PathBuf>) {
         if self.git.busy || self.git.running() {
             return self.toast(tr!("git.busy"), true);
         }
@@ -563,13 +572,24 @@ impl App {
                     }
                 }
             }
-            Reply::Preview { root, file, text } => {
+            Reply::Preview { root, file, diff } => {
                 if let Some(Dialog::Git(w)) = &mut self.dialog
                     && w.root == root
-                    && let Kind::Commit { preview: Some((shown, lines)), .. } = &mut w.kind
-                    && *shown == file
+                    && let Kind::Commit(form) = &mut w.kind
+                    && let Some(p) = form.preview.as_mut().filter(|p| p.file == file)
                 {
-                    *lines = text.unwrap_or_else(|e| e).lines().map(str::to_owned).collect();
+                    p.accept(diff);
+                }
+            }
+            Reply::Files { root, files } => {
+                if let Some(Dialog::Git(w)) = &mut self.dialog
+                    && w.root == root
+                    && let Kind::Push(form) = &mut w.kind
+                {
+                    match files {
+                        Ok(files) => form.accept(files, w.info.as_ref().map_or(&[], |i| &i.outgoing)),
+                        Err(e) => w.error = Some(e),
+                    }
                 }
             }
             Reply::View(_) if self.project.is_none() => {}
@@ -972,16 +992,7 @@ fn merge_or_rebase(ui: &mut Ui, rebase: &mut bool) {
     ui.radio_value(rebase, true, tr!("git.pull_rebase"));
 }
 
-/// The list of commits in the window.
-fn commit_list(ui: &mut Ui, commits: &[Commit]) {
-    ScrollArea::vertical().id_salt("git-commits").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-        for c in commits {
-            ui.add(egui::Label::new(format!("{}  {}", c.short, c.subject)).truncate()).on_hover_text(format!("{}\n{}", c.author, c.date));
-        }
-    });
-}
-
-fn change_color(ui: &Ui, c: &Change) -> Color32 {
+pub(crate) fn change_color(ui: &Ui, c: &Change) -> Color32 {
     let v = ui.visuals();
     match c.letter() {
         '!' => v.error_fg_color,
@@ -994,7 +1005,14 @@ fn change_color(ui: &Ui, c: &Change) -> Color32 {
 
 /// Draws the window; `None` closes it.
 pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window>> {
-    ui.set_width(if matches!(w.kind, Kind::Commit { .. }) { 720.0 } else { 500.0 });
+    let size = commit_ui::window_size(ui, &w.kind, w.info.as_deref());
+    match size {
+        Some(size) => {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+        }
+        None => ui.set_width(500.0),
+    }
     dialogs::title(ui, w.kind.title());
     let busy = app.git.busy;
     let focus = std::mem::take(&mut w.focus);
@@ -1014,8 +1032,10 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
         };
         let name = w.root.file_name().unwrap_or_default().to_string_lossy();
         let branch = if info.branch.is_empty() { tr!("git.detached") } else { &info.branch };
-        ui.weak(tr!("git.where", name, branch)).on_hover_text(w.root.display().to_string());
-        ui.add_space(6.0);
+        if size.is_none() {
+            ui.weak(tr!("git.where", name, branch)).on_hover_text(w.root.display().to_string());
+            ui.add_space(6.0);
+        }
         if let Some(op) = info.state {
             unfinished(app, ui, &w.root, op, busy);
         }
@@ -1133,43 +1153,10 @@ fn body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus:
     let dir = root.clone();
     // `Some(true)` in these windows runs the command, and the window stays until it ends.
     let pressed = match &mut w.kind {
-        Kind::Commit { .. } => return commit_body(app, ui, w, i, busy, focus),
+        Kind::Commit(_) => return commit_ui::commit_body(app, ui, w, i, busy, focus),
+        Kind::Push(_) => return commit_ui::push_body(app, ui, w, i, busy),
         Kind::Branches { .. } => return branches_body(app, ui, w, i, busy),
         Kind::Remotes { .. } => return remotes_body(app, ui, w, i, busy),
-        Kind::Push { remote, target, force, tags } => {
-            if i.remotes.is_empty() || i.branch.is_empty() || !i.has_head {
-                return missing(app, ui, i, &w.path);
-            }
-            form(ui, |ui| {
-                remote_combo(ui, remote, i);
-                field(ui, tr!("git.branch"), target, false);
-            });
-            ui.add_space(6.0);
-            ui.label(if i.outgoing.is_empty() { tr!("git.nothing_to_push").into() } else { tr!("git.to_push", count = i.outgoing.len()) });
-            commit_list(ui, &i.outgoing);
-            ui.add_space(6.0);
-            ui.checkbox(tags, tr!("git.push_tags"));
-            ui.checkbox(force, "Force push (--force-with-lease)").on_hover_text(tr!("git.force_hint"));
-            let name = target.trim();
-            let pressed = dialogs::colored_buttons(ui, "Push", !busy && !name.is_empty(), if *force { DANGER } else { ACCENT });
-            if pressed == Some(true) {
-                let refs = format!("refs/heads/{}:refs/heads/{name}", i.branch);
-                let mut args = vec!["push"];
-                if i.upstream.is_none() {
-                    args.push("--set-upstream");
-                }
-                if *force {
-                    args.push("--force-with-lease");
-                }
-                if *tags {
-                    args.push("--tags");
-                }
-                args.extend(["--", remote.as_str(), &refs]);
-                app.git_terminal("Push", &root, &args, None);
-                return false;
-            }
-            pressed
-        }
         Kind::Update { rebase } => {
             let Some((remote, branch)) = &i.upstream else {
                 if i.remotes.is_empty() || i.branch.is_empty() {
@@ -1356,7 +1343,7 @@ fn body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus:
 }
 
 /// The reason why changes cannot be pushed or pulled.
-fn missing(app: &mut App, ui: &mut Ui, i: &Info, path: &Path) -> bool {
+pub(crate) fn missing(app: &mut App, ui: &mut Ui, i: &Info, path: &Path) -> bool {
     if !i.remotes.is_empty() {
         ui.label(if i.branch.is_empty() { tr!("git.need_branch") } else { tr!("git.need_commit") });
         return true;
@@ -1368,109 +1355,6 @@ fn missing(app: &mut App, ui: &mut Ui, i: &Info, path: &Path) -> bool {
         app.git(Act::Remotes, path);
     }
     !go
-}
-
-fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus: bool) -> bool {
-    let Kind::Commit { message, selected, amend, name, email, preview } = &mut w.kind else { return false };
-    let screen = ui.ctx().content_rect().height();
-    if i.changes.is_empty() {
-        ui.label(tr!("git.no_changes"));
-    } else {
-        let mut all = selected.len() == i.changes.len();
-        if ui.checkbox(&mut all, tr!("git.all_files", count = selected.len(), total = i.changes.len())).clicked() {
-            *selected = if all { i.changes.iter().map(|c| c.path.clone()).collect() } else { BTreeSet::new() };
-        }
-        let row = ui.spacing().interact_size.y;
-        let height = screen * if preview.is_some() { 0.18 } else { 0.32 };
-        ScrollArea::vertical().id_salt("git-files").max_height(height).auto_shrink([false, true]).show_rows(ui, row, i.changes.len(), |ui, rows| {
-            for c in &i.changes[rows] {
-                ui.horizontal(|ui| {
-                    let mut on = selected.contains(&c.path);
-                    let r = ui.checkbox(&mut on, "");
-                    r.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, &c.path));
-                    if r.clicked() {
-                        if on {
-                            selected.insert(c.path.clone());
-                        } else {
-                            selected.remove(&c.path);
-                        }
-                    }
-                    let shown = preview.as_ref().is_some_and(|(f, _)| *f == c.path);
-                    let text = RichText::new(format!("{}  {}", c.letter(), c.path)).color(change_color(ui, c));
-                    if ui.add(Button::selectable(shown, text).truncate()).on_hover_text(tr!("git.preview_hint")).clicked() {
-                        *preview = (!shown).then(|| (c.path.clone(), vec![]));
-                        if !shown {
-                            let (root, file) = (w.root.clone(), c.path.clone());
-                            app.job(move || {
-                                let text = git::diff(&root, "", &root.join(&file));
-                                Msg::Git(Reply::Preview { root, file, text })
-                            });
-                        }
-                    }
-                });
-            }
-        });
-        if let Some((_, lines)) = preview {
-            ui.separator();
-            text_lines(ui, "git-preview", lines, true, app.settings.dark, screen * 0.24);
-            ui.separator();
-        }
-    }
-    ui.add_space(6.0);
-    let l = ui.label(tr!("git.message"));
-    let r = text_field(ui, TextEdit::multiline(message).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(l.id);
-    if focus {
-        r.request_focus();
-    }
-    if ui.add_enabled(i.has_head && i.state.is_none(), egui::Checkbox::new(amend, tr!("git.amend"))).clicked() {
-        if *amend && message.trim().is_empty() {
-            message.clone_from(&i.last_message);
-        } else if !*amend && *message == i.last_message {
-            message.clear();
-        }
-    }
-    if !*amend {
-        app.git.draft.clone_from(message);
-    }
-    let unknown = i.user.is_empty() || i.email.is_empty();
-    if unknown {
-        ui.add_space(4.0);
-        ui.weak(tr!("git.who"));
-        form(ui, |ui| {
-            field(ui, tr!("git.user_name"), name, false);
-            field(ui, "E-mail", email, false);
-        });
-    }
-    let ready = !message.trim().is_empty()
-        && !name.trim().is_empty()
-        && !email.trim().is_empty()
-        && (!selected.is_empty() || *amend || i.state.is_some());
-    ui.add_space(10.0);
-    let mut push = None;
-    let mut keep = true;
-    ui.horizontal(|ui| {
-        let b = Button::new(RichText::new("Commit").color(Color32::WHITE)).fill(ACCENT);
-        if ui.add_enabled(ready && !busy, b).clicked() {
-            push = Some(false);
-        }
-        if ui.add_enabled(ready && !busy, Button::new("Commit + Push…")).clicked() {
-            push = Some(true);
-        }
-        keep = !ui.button(tr!("common.cancel")).clicked();
-    });
-    if let Some(push) = push {
-        let root = w.root.clone();
-        let (message, selected, amend) = (message.trim().to_owned(), selected.clone(), *amend);
-        let user = unknown.then(|| (name.clone(), email.clone()));
-        w.error = None;
-        app.git_run(&w.root, "Commit", Then::Committed(w.path.clone(), push), move || {
-            if let Some((name, email)) = user {
-                git::set_user(&root, &name, &email)?;
-            }
-            git::commit(&root, &message, &selected, amend)
-        });
-    }
-    keep
 }
 
 fn branches_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool) -> bool {

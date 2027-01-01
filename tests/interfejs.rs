@@ -4267,8 +4267,10 @@ fn git_commit_push_and_pull() {
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::CTRL, Key::K);
     h.run_steps(3);
     git_wait(&mut h, "Commit window", 6, |h| h.query_by_label("main/main.c").is_some());
-    h.get_by_label("M  main/main.c").click();
-    git_wait(&mut h, "preview", 6, |h| h.query_by_label("+static int counter = 7;").is_some());
+    // The differences of the first file are visible right away, both versions next to each other.
+    git_wait(&mut h, "preview", 6, |h| h.query_by_label("static int counter = 7;").is_some());
+    let (old, new) = (h.get_by_label("static int counter = 0;").rect(), h.get_by_label("static int counter = 7;").rect());
+    assert!(old.top() == new.top() && old.left() < new.left(), "{old:?} {new:?}");
     shot(&mut h, "git-commit");
     // Closing the window does not lose the description.
     h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Message").click();
@@ -4332,7 +4334,7 @@ fn git_changes_and_conflicts_in_editor() {
     let main = p.join("main/main.c");
     let commit = |text: &str| {
         std::fs::write(&main, text).unwrap();
-        git::commit(&p, "change", &["main/main.c".to_owned()].into(), false).unwrap();
+        git::commit(&p, "change", &["main/main.c".to_owned()].into(), &Default::default()).unwrap();
     };
     let kinds = |h: &H| h.state().docs[0].git.marks().iter().map(|m| (m.lines.clone(), m.kind)).collect::<Vec<_>>();
     let mut h = harness(&t.path().join("cfg"));
@@ -4430,10 +4432,10 @@ fn git_menus_work_for_files() {
     // A conflict: the reason stays in the window, and the operation can be aborted from it.
     git::new_branch(&p, "other", "HEAD", true).unwrap();
     std::fs::write(&main, "other\n").unwrap();
-    git::commit(&p, "other", &["main/main.c".to_owned()].into(), false).unwrap();
+    git::commit(&p, "other", &["main/main.c".to_owned()].into(), &Default::default()).unwrap();
     git::checkout(&p, "main", &git::info(&p).unwrap()).unwrap();
     std::fs::write(&main, "mine\n").unwrap();
-    git::commit(&p, "mine", &["main/main.c".to_owned()].into(), false).unwrap();
+    git::commit(&p, "mine", &["main/main.c".to_owned()].into(), &Default::default()).unwrap();
     h.state_mut().git(Act::Branches, &p);
     git_wait(&mut h, "branches window", 6, |h| h.query_by_label("other").is_some());
     h.get_by_label("other").click();
@@ -4471,6 +4473,129 @@ fn git_menus_work_for_files() {
         git_wait(&mut h, "file preview", 6, |h| h.query_by_label_contains("main/main.c").is_some() && h.state().tab == Tab::Git);
         h.state_mut().tab = Tab::Build;
     }
+}
+
+/// Without changes every “Commit” command shows only a message, in a window that can be moved and closed.
+#[test]
+fn git_commit_without_changes_shows_message() {
+    use controller_code_studio::git_ui::Act;
+    const TEXT: &str = "There are no changes to commit.";
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.run_steps(5);
+    // Opening the project has created its file.
+    controller_code_studio::git::commit(&p, "project", &["sample.ccsproj".to_owned()].into(), &Default::default()).unwrap();
+    for way in 0..3 {
+        match way {
+            0 => button(&mut h, "Commit"),
+            1 => h.key_press_modifiers(Modifiers::COMMAND | Modifiers::CTRL, Key::K),
+            _ => h.state_mut().git(Act::Commit, &p.join("main/main.c")),
+        }
+        git_wait(&mut h, "message", 6, |h| h.query_by_label(TEXT).is_some());
+        assert!(h.query_by_label("Commit + Push…").is_none());
+        shot(&mut h, "git-commit-nothing");
+        let before = h.get_by_label(TEXT).rect();
+        let from = before.center() - egui::vec2(0.0, 55.0);
+        h.hover_at(from);
+        h.run_steps(2);
+        h.drag_at(from);
+        h.run_steps(2);
+        h.hover_at(from + egui::vec2(60.0, 40.0));
+        h.run_steps(2);
+        h.drop_at(from + egui::vec2(60.0, 40.0));
+        h.run_steps(3);
+        let moved = h.get_by_label(TEXT).rect().center() - before.center();
+        assert!((moved - egui::vec2(60.0, 40.0)).length() < 3.0, "{moved:?}");
+        h.get_by_label("✖").click();
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none());
+    }
+    // The last description can still be corrected.
+    button(&mut h, "Commit");
+    git_wait(&mut h, "message", 6, |h| h.query_by_label(TEXT).is_some());
+    button(&mut h, "Amend the last commit");
+    assert!(h.query_by_label("Commit + Push…").is_some());
+}
+
+/// The parts of the “Commit” window change their height, and of the “Push” window their width.
+#[test]
+fn git_window_parts_are_resized() {
+    use controller_code_studio::{git, git_ui::Act};
+    use egui::accesskit::Role;
+    fn drag(h: &mut H, n: usize, by: egui::Vec2) -> egui::Vec2 {
+        let at = |h: &H| h.get_all_by_role(Role::Splitter).map(|s| s.rect().center()).collect::<Vec<_>>();
+        // The windows are drawn last, after the panels of the main window.
+        let all = at(h);
+        let (i, from) = (all.len() - n, all[all.len() - n]);
+        h.drag_at(from);
+        h.run_steps(2);
+        h.hover_at(from + by);
+        h.run_steps(2);
+        h.drop_at(from + by);
+        h.run_steps(3);
+        at(h)[i] - from
+    }
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    let main = p.join("main/main.c");
+    let long: String = (0..60).map(|i| format!("int line_{i};\n")).collect();
+    std::fs::write(&main, format!("{long}{MAIN}")).unwrap();
+    git::commit(&p, "longer", &["main/main.c".to_owned()].into(), &Default::default()).unwrap();
+    let text = format!("{long}{MAIN}").replace("line_2;", "second;").replace("int line_50;\n", "").replace("counter = 0", "counter = 8");
+    std::fs::write(&main, text).unwrap();
+    std::fs::write(p.join("main/fresh.c"), "int fresh;\n").unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    assert!(h.state_mut().open_project(&p));
+    h.run_steps(5);
+    button(&mut h, "Commit");
+    git_wait(&mut h, "differences", 6, |h| h.query_by_label("Differences: 3").is_some());
+    shot(&mut h, "git-commit-parts");
+    for n in [1, 2] {
+        let by = drag(&mut h, n, egui::vec2(0.0, 50.0));
+        assert!((by.y - 50.0).abs() < 2.0, "{n}: {by:?}");
+    }
+    shot(&mut h, "git-commit-parts-moved");
+    // Hidden lines, a new file and collapsed differences.
+    assert!(h.query_by_label("int line_30;").is_none());
+    h.get_by_label("Hide unchanged lines").click();
+    h.run_steps(3);
+    for _ in 0..2 {
+        h.get_all_by_label("⏷").last().unwrap().click();
+        h.run_steps(5);
+    }
+    shot(&mut h, "git-commit-all-lines");
+    h.get_by_label("?  fresh.c").click();
+    git_wait(&mut h, "new file", 6, |h| h.query_by_label("int fresh;").is_some());
+    h.get_by_label("main/fresh.c").click();
+    h.run_steps(3);
+    shot(&mut h, "git-commit-new-file");
+    h.state_mut().git.sizes.diff = false;
+    h.run_steps(3);
+    shot(&mut h, "git-commit-no-differences");
+    h.state_mut().git.sizes.diff = true;
+    // In the smallest window everything still fits.
+    h.set_size(controller_code_studio::ui::MIN_WINDOW_SIZE.into());
+    h.run_steps(5);
+    shot(&mut h, "git-commit-small");
+    assert!(h.get_by_label("Commit + Push…").rect().bottom() < 480.0);
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    h.run_steps(5);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    git::commit(&p, "next", &["main/main.c".to_owned(), "main/fresh.c".to_owned()].into(), &Default::default()).unwrap();
+    h.state_mut().git(Act::Push, &p);
+    git_wait(&mut h, "files to push", 6, |h| h.query_by_label("A  fresh.c").is_some());
+    shot(&mut h, "git-push-parts");
+    let by = drag(&mut h, 1, egui::vec2(-70.0, 0.0));
+    assert!((by.x + 70.0).abs() < 2.0, "{by:?}");
+    h.get_by_label_contains("longer").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("A  fresh.c").is_none() && h.query_by_label("M  main.c").is_some());
+    shot(&mut h, "git-push-one-commit");
 }
 
 /// “Clear” stands in the tab row and empties the output and the lists shown in the “Git” tab.

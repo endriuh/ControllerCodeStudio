@@ -1,0 +1,38 @@
+[package]
+name = "ControllerCodeStudio"
+version = "1.0.0"
+edition = "2024"
+description = "IDE for ESP32 microcontrollers based on ESP-IDF"
+
+[lib]
+name = "controller_code_studio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ControllerCodeStudio"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38"
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+anyhow = "1"
+vt100 = "0.18"
+rfd = "0.17"
+pollster = "0.4"
+ureq = "3"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+dirs = "6"
+roxmltree = "0.21"
+serialport = { version = "4", default-features = false }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+tempfile = "3"
+
+[profile.dev.package."*"]
+opt-level = 2

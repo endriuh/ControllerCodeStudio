@@ -1,0 +1,857 @@
+//! Git commands without the interface. The functions wait for `git`, so they are called in a thread (`App::job`). Network commands run in
+//! the terminal (`git_ui.rs`), because they may ask for a password.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// The most commits in one list.
+const MAX_COMMITS: &str = "--max-count=300";
+/// Longer results are cut, so that they do not clog the window.
+const MAX_TEXT: usize = 4_000_000;
+const CONFLICT_MARKS: [&str; 2] = ["<<<<<<< ", ">>>>>>> "];
+
+/// A changed file: the state in the index and in the working directory, as in `git status --porcelain`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// Relative to the repository, with `/` separators.
+    pub path: String,
+    pub index: char,
+    pub work: char,
+}
+
+impl Change {
+    pub fn untracked(&self) -> bool {
+        self.work == '?'
+    }
+
+    pub fn conflict(&self) -> bool {
+        self.index == 'U' || self.work == 'U' || matches!((self.index, self.work), ('A', 'A') | ('D', 'D'))
+    }
+
+    /// Whether the file is in the last commit, i.e. can be restored from there.
+    fn in_head(&self) -> bool {
+        if self.conflict() {
+            return !matches!((self.index, self.work), ('U', 'A') | ('D', _));
+        }
+        self.index != 'A' && self.work != 'A' && !self.untracked()
+    }
+
+    /// One letter of the state for the user.
+    pub fn letter(&self) -> char {
+        match (self.index, self.work) {
+            _ if self.conflict() => '!',
+            _ if self.untracked() => '?',
+            (_, 'D') | ('D', ' ') => 'D',
+            ('A', _) | (_, 'A') => 'A',
+            _ => 'M',
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub hash: String,
+    pub short: String,
+    pub author: String,
+    pub date: String,
+    pub refs: String,
+    pub subject: String,
+}
+
+/// The repository state needed by the windows.
+#[derive(Clone, Debug, Default)]
+pub struct Info {
+    /// Empty when HEAD does not point to a branch.
+    pub branch: String,
+    /// The repository has at least one commit.
+    pub has_head: bool,
+    pub branches: Vec<String>,
+    /// With the name of the remote repository, e.g. `origin/main`.
+    pub remote_branches: Vec<String>,
+    pub remotes: Vec<(String, String)>,
+    /// The remote repository and branch tracked by the current branch.
+    pub upstream: Option<(String, String)>,
+    pub outgoing: Vec<Commit>,
+    pub recent: Vec<Commit>,
+    pub changes: Vec<Change>,
+    pub stashes: Vec<String>,
+    /// An interrupted operation, e.g. `merge` or `rebase`, that must be finished or aborted.
+    pub state: Option<&'static str>,
+    pub merge_message: String,
+    pub last_message: String,
+    pub user: String,
+    pub email: String,
+}
+
+/// The directory of the repository that contains `path`. In a submodule it is the submodule's directory.
+pub fn root_of(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find(|d| d.join(".git").exists()).map(Path::to_owned)
+}
+
+/// The directory with the repository data, determined without running `git`.
+fn dot_git(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    // In a submodule and an additional working directory `.git` is a file with a path.
+    match std::fs::read_to_string(&dot) {
+        Ok(t) => Some(root.join(t.strip_prefix("gitdir:")?.trim())),
+        Err(_) => Some(dot),
+    }
+}
+
+/// Changes when HEAD starts pointing to another commit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stamp {
+    root: PathBuf,
+    files: Vec<Option<(std::time::SystemTime, u64)>>,
+}
+
+/// Reads only the dates and sizes of files, so it can be called often.
+pub fn stamp(root: &Path) -> Option<Stamp> {
+    let dir = dot_git(root)?;
+    let mut files = vec![dir.join("HEAD"), dir.join("logs/HEAD"), dir.join("reftable/tables.list")];
+    // Without the log (`core.logAllRefUpdates=false`) a commit is visible only in the branch file, and that one is shared by the working
+    // directories.
+    if let Some(name) = std::fs::read_to_string(&files[0]).ok().as_deref().and_then(|h| h.strip_prefix("ref: ")) {
+        let common = std::fs::read_to_string(dir.join("commondir")).map_or_else(|_| dir.clone(), |c| dir.join(c.trim()));
+        files.push(common.join(name.trim()));
+    }
+    let state = |f: &PathBuf| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    Some(Stamp { root: root.to_owned(), files: files.iter().map(state).collect() })
+}
+
+/// Whether a rebase is in progress. Own changes are then at the bottom of a conflict, the other way round than with merge.
+pub fn rebasing(root: &Path) -> bool {
+    dot_git(root).is_some_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply/rebasing").exists())
+}
+
+/// The current branch, and outside a branch the commit hash. Reads just the `HEAD` file, so it does not run `git`.
+pub fn head(root: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(dot_git(root)?.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: ") {
+        // The placeholder name in the new repository format (reftable).
+        Some("refs/heads/.invalid") => None,
+        Some(r) => Some(r.strip_prefix("refs/heads/").unwrap_or(r).to_owned()),
+        None => head.get(..7).map(str::to_owned),
+    }
+}
+
+/// A path relative to the repository in Git notation; empty for the repository itself.
+pub fn relative(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    if cfg!(windows) { rel.replace('\\', "/") } else { rel.into_owned() }
+}
+
+/// Without `literal` a name with `*` or a leading `:` would be a pattern.
+fn pathspec(rel: &str) -> String {
+    if rel.is_empty() { ".".into() } else { format!(":(literal){rel}") }
+}
+
+/// Text typed by the user must not be taken for an option.
+fn value(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('-') { Err(tr!("git.bad_name", name = text)) } else { Ok(text) }
+}
+
+fn exec(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<std::process::Output, String> {
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound if root.is_dir() => tr!("git.not_installed").to_owned(),
+        _ => format!("git: {e}"),
+    };
+    let mut child = crate::assoc::command("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
+        .args(args)
+        // There is no window where one could answer a question or correct the description.
+        .envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("GIT_PAGER", "cat")])
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        // When git has finished earlier, the reason is in its message.
+        let _ = stdin.write_all(data);
+    }
+    child.wait_with_output().map_err(failed)
+}
+
+fn result(out: std::process::Output) -> Result<String, String> {
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        return Ok(text);
+    }
+    // Git writes about conflicts to the standard output.
+    let all = format!("{}\n{}", String::from_utf8_lossy(&out.stderr).trim(), text.trim());
+    Err(match all.trim() {
+        "" => format!("git: {}", out.status),
+        t => t.to_owned(),
+    })
+}
+
+pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    result(exec(root, args, None)?)
+}
+
+/// Runs a command for files. The list goes through the input, because it could exceed the command line length.
+fn run_for(root: &Path, args: &[&str], paths: &[String]) -> Result<String, String> {
+    let list: String = paths.iter().map(|p| pathspec(p) + "\0").collect();
+    let args = [args, &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat();
+    result(exec(root, &args, Some(list.as_bytes()))?)
+}
+
+fn line(root: &Path, args: &[&str]) -> String {
+    run(root, args).map(|t| t.trim().to_owned()).unwrap_or_default()
+}
+
+fn parse_status(text: &str) -> Vec<Change> {
+    let mut list: Vec<Change> = vec![];
+    for entry in text.split('\0') {
+        let mut c = entry.chars();
+        let (Some(index), Some(work), Some(' ')) = (c.next(), c.next(), c.next()) else { continue };
+        let path = c.as_str().to_owned();
+        // A file removed from the index but still present on disk has two entries.
+        match list.iter_mut().find(|o| index == '?' && o.path == path) {
+            Some(old) => old.work = 'M',
+            None => list.push(Change { path, index, work }),
+        }
+    }
+    list
+}
+
+pub fn changes(root: &Path) -> Result<Vec<Change>, String> {
+    // Changes inside a submodule are committed in the submodule itself.
+    run(root, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
+        .map(|t| parse_status(&t))
+}
+
+fn commits(root: &Path, args: &[&str]) -> Result<Vec<Commit>, String> {
+    let base = ["log", "-z", "--no-show-signature", "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%D%x1f%s", "--date=format:%Y-%m-%d %H:%M"];
+    let text = run(root, &[&base, args].concat())?;
+    Ok(text
+        .split('\0')
+        .filter_map(|c| {
+            let mut f = c.split('\x1f').map(str::to_owned);
+            Some(Commit { hash: f.next()?, short: f.next()?, author: f.next()?, date: f.next()?, refs: f.next()?, subject: f.next()? })
+        })
+        .collect())
+}
+
+/// The history of the whole repository or of a file or folder.
+pub fn log(root: &Path, path: &Path) -> Result<Vec<Commit>, String> {
+    let rel = relative(root, path);
+    if rel.is_empty() {
+        return commits(root, &[MAX_COMMITS, "HEAD", "--branches", "--remotes", "--tags"]);
+    }
+    // `--follow` also shows the history from before a rename, but works for a single file only.
+    if path.is_dir() { commits(root, &[MAX_COMMITS, "--", &pathspec(&rel)]) } else { commits(root, &[MAX_COMMITS, "--follow", "--", &rel]) }
+}
+
+fn state(dir: &Path) -> Option<&'static str> {
+    [
+        ("rebase-apply/applying", "am"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ]
+    .into_iter()
+    .find(|(file, _)| dir.join(file).exists())
+    .map(|(_, name)| name)
+}
+
+fn git_dir(root: &Path) -> PathBuf {
+    line(root, &["rev-parse", "--absolute-git-dir"]).into()
+}
+
+pub fn info(root: &Path) -> Result<Info, String> {
+    let mut i = Info { changes: changes(root)?, ..Info::default() };
+    i.branch = line(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    i.has_head = has_head(root);
+    for r in line(root, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]).lines() {
+        if let Some(b) = r.strip_prefix("refs/heads/") {
+            i.branches.push(b.into());
+        } else if let Some(b) = r.strip_prefix("refs/remotes/").filter(|b| !b.ends_with("/HEAD")) {
+            i.remote_branches.push(b.into());
+        }
+    }
+    for entry in run(root, &["config", "-z", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default().split('\0') {
+        if let Some((key, url)) = entry.split_once('\n')
+            && let Some(name) = key.strip_prefix("remote.").and_then(|k| k.strip_suffix(".url"))
+            && !i.remotes.iter().any(|(n, _)| n == name)
+        {
+            i.remotes.push((name.into(), url.into()));
+        }
+    }
+    if !i.branch.is_empty() {
+        let up = line(root, &["for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", &format!("refs/heads/{}", i.branch)]);
+        i.upstream = up
+            .split_once('\t')
+            .and_then(|(remote, b)| Some((remote.to_owned(), b.strip_prefix("refs/heads/")?.to_owned())))
+            .filter(|(remote, _)| i.remotes.iter().any(|(n, _)| n == remote));
+    }
+    if i.has_head {
+        // Without a tracked branch, what is to be sent is what no remote repository has.
+        i.outgoing = commits(root, &[MAX_COMMITS, "@{upstream}..HEAD"])
+            .or_else(|_| commits(root, &[MAX_COMMITS, "HEAD", "--not", "--remotes"]))
+            .unwrap_or_default();
+        i.recent = commits(root, &["--max-count=30"]).unwrap_or_default();
+        i.last_message = line(root, &["log", "-1", "--no-show-signature", "--format=%B"]);
+    }
+    i.stashes = run(root, &["stash", "list", "-z", "--format=%gs"])
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let dir = git_dir(root);
+    i.state = state(&dir);
+    if i.state.is_some() {
+        let text = std::fs::read_to_string(dir.join("MERGE_MSG")).unwrap_or_default();
+        i.merge_message = text.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n").trim().to_owned();
+    }
+    i.user = line(root, &["config", "user.name"]);
+    i.email = line(root, &["config", "user.email"]);
+    Ok(i)
+}
+
+fn has_head(root: &Path) -> bool {
+    run(root, &["rev-parse", "-q", "--verify", "HEAD"]).is_ok()
+}
+
+// ------------------------------------------------------------ preview
+
+fn shorten(mut text: String) -> String {
+    if text.len() > MAX_TEXT {
+        let mut end = MAX_TEXT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n…");
+    }
+    text
+}
+
+/// Differences between `rev` (empty means the last commit) and the files on disk.
+pub fn diff(root: &Path, rev: &str, path: &Path) -> Result<String, String> {
+    let empty;
+    let rev = if !rev.trim().is_empty() {
+        value(rev)?
+    } else if has_head(root) {
+        "HEAD"
+    } else {
+        // Before the first commit we compare with an empty tree.
+        empty = result(exec(root, &["hash-object", "-t", "tree", "--stdin"], Some(b""))?)?.trim().to_owned();
+        &empty
+    };
+    let rel = relative(root, path);
+    let spec = pathspec(&rel);
+    let text = run(root, &["diff", "--no-ext-diff", rev, "--", &spec])?;
+    if text.is_empty() && path.is_file() && run(root, &["ls-files", "--error-unmatch", "--", &spec]).is_err() {
+        // `diff` does not show a file outside Git. Code 1 here only means that there are differences.
+        let out = exec(root, &["diff", "--no-ext-diff", "--no-index", "--", "/dev/null", &rel], None)?;
+        return if out.status.code() == Some(1) { Ok(shorten(String::from_utf8_lossy(&out.stdout).into())) } else { result(out) };
+    }
+    Ok(shorten(text))
+}
+
+pub fn show_commit(root: &Path, hash: &str) -> Result<String, String> {
+    run(root, &["show", "--no-ext-diff", "--no-show-signature", "--stat", "--patch", value(hash)?]).map(shorten)
+}
+
+pub fn blame(root: &Path, path: &Path) -> Result<String, String> {
+    run(root, &["blame", "--date=short", "--", &relative(root, path)]).map(shorten)
+}
+
+/// The file content from the last commit.
+pub fn revision(root: &Path, path: &Path) -> Result<String, String> {
+    let text = run(root, &["show", &format!("HEAD:{}", relative(root, path))])?;
+    if text.contains('\0') { Err(tr!("git.binary").into()) } else { Ok(shorten(text)) }
+}
+
+/// The file text from the last commit for comparison with the editor; `None` when it is not there.
+pub fn base(root: &Path, path: &Path) -> Option<String> {
+    let text = run(root, &["cat-file", "blob", &format!("HEAD:{}", relative(root, path))]).ok()?;
+    Some(if text.contains('\r') { text.replace("\r\n", "\n") } else { text })
+}
+
+// ------------------------------------------------------------ changes
+
+/// Files with a conflict in which `<<<<<<<` markers remain.
+fn unresolved(root: &Path, files: &[Change]) -> Result<(), String> {
+    let left: Vec<_> = files
+        .iter()
+        .filter(|c| c.conflict())
+        .filter(|c| {
+            let data = std::fs::read(root.join(&c.path)).unwrap_or_default();
+            String::from_utf8_lossy(&data).lines().any(|l| CONFLICT_MARKS.iter().any(|m| l.starts_with(m)))
+        })
+        .map(|c| c.path.as_str())
+        .collect();
+    if left.is_empty() { Ok(()) } else { Err(tr!("git.unresolved", files = left.join("\n"))) }
+}
+
+/// Adds file deletions to the index too.
+fn stage(root: &Path, files: &[Change]) -> Result<(), String> {
+    // Git would report deletions already in the index as an unknown path.
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|c| c.work != ' ' || root.join(&c.path).symlink_metadata().is_ok())
+        .map(|c| c.path.clone())
+        .collect();
+    if paths.is_empty() { Ok(()) } else { run_for(root, &["add", "-A"], &paths).map(drop) }
+}
+
+pub fn set_user(root: &Path, name: &str, email: &str) -> Result<(), String> {
+    run(root, &["config", "user.name", value(name)?])?;
+    run(root, &["config", "user.email", value(email)?]).map(drop)
+}
+
+/// Commits only the indicated files; others, added to the index earlier, stay in it.
+pub fn commit(root: &Path, message: &str, selected: &BTreeSet<String>, amend: bool) -> Result<(), String> {
+    let files: Vec<Change> = changes(root)?.into_iter().filter(|c| selected.contains(&c.path)).collect();
+    unresolved(root, &files)?;
+    stage(root, &files)?;
+    let mut args = vec!["commit", "-m", message];
+    if amend {
+        args.push("--amend");
+    }
+    // A merge cannot be committed in part.
+    if state(&git_dir(root)).is_some() {
+        return run(root, &args).map(drop);
+    }
+    args.push("--only");
+    if files.is_empty() {
+        return run(root, &args).map(drop);
+    }
+    run_for(root, &args, &files.into_iter().map(|c| c.path).collect::<Vec<_>>()).map(drop)
+}
+
+/// Finishes an interrupted operation (`merge`, `rebase`…) after the conflicts are resolved.
+pub fn resume(root: &Path, operation: &str) -> Result<(), String> {
+    let files: Vec<_> = changes(root)?.into_iter().filter(Change::conflict).collect();
+    unresolved(root, &files)?;
+    stage(root, &files)?;
+    run(root, &[operation, "--continue"]).map(drop)
+}
+
+/// Restores the files under `path` from the last commit. New files stay on disk, only outside Git.
+pub fn rollback(root: &Path, path: &Path) -> Result<(), String> {
+    let files: Vec<_> = changes(root)?.into_iter().filter(|c| reverts(root, path, c)).collect();
+    if files.is_empty() {
+        return Err(tr!("git.no_changes").into());
+    }
+    let (old, new): (Vec<_>, Vec<_>) = files.into_iter().partition(Change::in_head);
+    let names = |list: &[Change]| list.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+    run_for(root, &["reset", "-q"], &names(&[old.clone(), new].concat()))?;
+    if old.is_empty() { Ok(()) } else { run_for(root, &["checkout", "-q"], &names(&old)).map(drop) }
+}
+
+/// Whether [`rollback`] for `path` covers this change.
+pub fn reverts(root: &Path, path: &Path, c: &Change) -> bool {
+    !c.untracked() && root.join(&c.path).starts_with(path)
+}
+
+pub fn add(root: &Path, path: &Path) -> Result<(), String> {
+    run(root, &["add", "-A", "--", &pathspec(&relative(root, path))]).map(drop)
+}
+
+/// A `.gitignore` entry covering exactly one file or folder.
+fn ignore_line(rel: &str, dir: bool) -> String {
+    let mut out = String::from("/");
+    for c in rel.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    if dir {
+        out.push('/');
+    } else if out.ends_with(' ') {
+        out.insert(out.len() - 1, '\\');
+    }
+    out
+}
+
+pub fn ignore(root: &Path, path: &Path) -> Result<(), String> {
+    let file = root.join(".gitignore");
+    let mut text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let entry = ignore_line(&relative(root, path), path.is_dir());
+    if text.lines().any(|l| l == entry) {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text += &entry;
+    text.push('\n');
+    crate::settings::write_atomic(&file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Creates a repository with a `.gitignore` in it, so that build results do not get into commits.
+pub fn init(dir: &Path) -> Result<(), String> {
+    run(dir, &["init"])?;
+    let file = dir.join(".gitignore");
+    if file.exists() {
+        return Ok(());
+    }
+    crate::settings::write_atomic(&file, b"# Build output\n/build/\n/sdkconfig.old\n").map_err(|e| format!("{}: {e}", file.display()))
+}
+
+pub fn merge(root: &Path, branch: &str, no_ff: bool) -> Result<(), String> {
+    let mut args = vec!["merge", "--no-edit"];
+    if no_ff {
+        args.push("--no-ff");
+    }
+    args.push(value(branch)?);
+    run(root, &args).map(drop)
+}
+
+pub fn rebase(root: &Path, onto: &str) -> Result<(), String> {
+    run(root, &["rebase", value(onto)?]).map(drop)
+}
+
+/// Switches to a branch. For a remote one creates a local one with the same name if it does not exist.
+pub fn checkout(root: &Path, branch: &str, info: &Info) -> Result<(), String> {
+    let branch = value(branch)?;
+    if info.branches.iter().any(|b| b == branch) {
+        return run(root, &["checkout", branch, "--"]).map(drop);
+    }
+    let local = info.remotes.iter().find_map(|(r, _)| branch.strip_prefix(r.as_str())?.strip_prefix('/')).unwrap_or(branch);
+    if info.branches.iter().any(|b| b == local) {
+        return run(root, &["checkout", local, "--"]).map(drop);
+    }
+    run(root, &["checkout", "-b", local, "--track", branch]).map(drop)
+}
+
+pub fn delete_branch(root: &Path, branch: &str, force: bool) -> Result<(), String> {
+    run(root, &["branch", if force { "-D" } else { "-d" }, value(branch)?]).map(drop)
+}
+
+pub fn new_branch(root: &Path, name: &str, from: &str, checkout: bool) -> Result<(), String> {
+    let mut args = if checkout { vec!["checkout", "--no-track", "-b"] } else { vec!["branch", "--no-track"] };
+    args.push(value(name)?);
+    // Before the first commit HEAD does not exist yet.
+    if from.trim() != "HEAD" || has_head(root) {
+        args.push(value(from)?);
+    }
+    run(root, &args).map(drop)
+}
+
+pub fn new_tag(root: &Path, name: &str, message: &str, on: &str) -> Result<(), String> {
+    let (name, on) = (value(name)?, value(on)?);
+    let message = message.trim();
+    if message.is_empty() { run(root, &["tag", name, on]) } else { run(root, &["tag", "-a", "-m", message, name, on]) }.map(drop)
+}
+
+pub fn reset(root: &Path, mode: &str, to: &str) -> Result<(), String> {
+    run(root, &["reset", &format!("--{mode}"), value(to)?, "--"]).map(drop)
+}
+
+pub fn stash(root: &Path, message: &str, untracked: bool) -> Result<(), String> {
+    if !changes(root)?.iter().any(|c| untracked || !c.untracked()) {
+        return Err(tr!("git.no_changes").into());
+    }
+    let mut args = vec!["stash", "push"];
+    if untracked {
+        args.push("--include-untracked");
+    }
+    if !message.trim().is_empty() {
+        args.extend(["-m", message.trim()]);
+    }
+    run(root, &args).map(drop)
+}
+
+/// `operation`: `apply`, `pop` or `drop`.
+pub fn unstash(root: &Path, operation: &str, index: usize) -> Result<(), String> {
+    run(root, &["stash", operation, &format!("stash@{{{index}}}")]).map(drop)
+}
+
+pub fn add_remote(root: &Path, name: &str, url: &str) -> Result<(), String> {
+    run(root, &["remote", "add", value(name)?, value(url)?]).map(drop)
+}
+
+pub fn set_remote_url(root: &Path, name: &str, url: &str) -> Result<(), String> {
+    run(root, &["remote", "set-url", value(name)?, value(url)?]).map(drop)
+}
+
+pub fn remove_remote(root: &Path, name: &str) -> Result<(), String> {
+    run(root, &["remote", "remove", value(name)?]).map(drop)
+}
+
+/// Writes uncommitted changes in tracked files to a file.
+pub fn create_patch(root: &Path, file: &Path) -> Result<(), String> {
+    let out = exec(root, &["diff", "--no-ext-diff", "--binary", "HEAD"], None)?;
+    if !out.status.success() {
+        return result(out).map(drop);
+    }
+    if out.stdout.is_empty() {
+        return Err(tr!("git.no_changes").into());
+    }
+    crate::settings::write_atomic(file, &out.stdout).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+pub fn apply_patch(root: &Path, file: &Path) -> Result<(), String> {
+    run(root, &["apply", "--whitespace=nowarn", "--", &file.to_string_lossy()]).map(drop)
+}
+
+// ------------------------------------------------------------ GitHub and names
+
+/// The repository page on GitHub from the address of the remote repository.
+pub fn github_page(url: &str) -> Option<String> {
+    let rest = url.trim().trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let path = if let Some(p) = rest.strip_prefix("git@github.com:") {
+        p
+    } else {
+        // The address may contain a user name and a token that must not be passed to the browser.
+        let (_, after) = rest.split_once("://")?;
+        let (host, path) = after.split_once('/')?;
+        let host = host.rsplit('@').next()?.split(':').next()?;
+        if host != "github.com" {
+            return None;
+        }
+        path
+    };
+    let (owner, repo) = path.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| format!("https://github.com/{owner}/{repo}"))
+}
+
+/// The GitHub page of the repository: `page` is e.g. `/issues`, and `{branch}` is replaced with the current branch.
+pub fn github(root: &Path, page: &str) -> Result<String, String> {
+    let i = info(root)?;
+    let tracked = i.upstream.as_ref().map(|(r, _)| r.as_str());
+    let mut remotes: Vec<_> = i.remotes.iter().collect();
+    remotes.sort_by_key(|(n, _)| (Some(n.as_str()) != tracked, n != "origin"));
+    let base = remotes.iter().find_map(|(_, url)| github_page(url)).ok_or(tr!("git.not_github"))?;
+    let mut branch = String::new();
+    for b in i.upstream.map_or(i.branch, |(_, b)| b).bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            branch.push(b as char);
+        } else {
+            branch += &format!("%{b:02X}");
+        }
+    }
+    Ok(base + &page.replace("{branch}", &branch))
+}
+
+/// The folder name that `git clone` would choose for the address.
+pub fn clone_name(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    url.rsplit(['/', ':', '\\']).next().unwrap_or("").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        init(&root).unwrap();
+        run(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        set_user(&root, "Ola", "ola@example.com").unwrap();
+        run(&root, &["config", "commit.gpgsign", "false"]).unwrap();
+        run(&root, &["config", "core.autocrlf", "false"]).unwrap();
+        (t, root)
+    }
+
+    fn write(root: &Path, name: &str, text: &str) {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    fn state_of(root: &Path) -> Vec<(String, char)> {
+        changes(root).unwrap().iter().map(|c| (c.path.clone(), c.letter())).collect()
+    }
+
+    #[test]
+    fn commit_takes_only_selected_files() {
+        let (_t, root) = repo();
+        write(&root, "a", "1\n");
+        write(&root, "*", "1\n");
+        write(&root, "żółw file", "completely different content\n");
+        assert!(diff(&root, "", &root.join("a")).unwrap().contains("+1"), "before the first commit");
+        commit(&root, "first", &set(&["*"]), false).unwrap();
+        assert_eq!(state_of(&root), [(".gitignore", '?'), ("a", '?'), ("żółw file", '?')].map(|(p, c)| (p.to_owned(), c)));
+        commit(&root, "# rest", &set(&["a", "żółw file", ".gitignore"]), false).unwrap();
+        assert!(changes(&root).unwrap().is_empty());
+        // Deleted ones, also already from the index, and an amended last commit.
+        run(&root, &["rm", "-q", "a"]).unwrap();
+        std::fs::remove_file(root.join("*")).unwrap();
+        commit(&root, "deleted", &set(&["a", "*"]), false).unwrap();
+        commit(&root, "deleted files", &set(&[]), true).unwrap();
+        let i = info(&root).unwrap();
+        assert!(i.changes.is_empty() && i.branch == "main" && i.outgoing.len() == 3);
+        assert_eq!(i.recent.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["deleted files", "# rest", "first"]);
+        assert_eq!(log(&root, &root.join("żółw file")).unwrap().len(), 1);
+        assert!(show_commit(&root, &i.recent[1].hash).unwrap().contains("żółw file"));
+        assert!(blame(&root, &root.join("żółw file")).unwrap().contains("Ola"));
+    }
+
+    #[test]
+    fn stamp_follows_commits() {
+        let (_t, root) = repo();
+        let a = root.join("a");
+        write(&root, "a", "1\r\n2\n");
+        assert_eq!(base(&root, &a), None);
+        for log in ["true", "false"] {
+            run(&root, &["config", "core.logAllRefUpdates", log]).unwrap();
+            let before = stamp(&root).unwrap();
+            assert_eq!(stamp(&root).unwrap(), before);
+            // The file date has limited precision.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            write(&root, "a", &format!("1\r\n{log}\n"));
+            commit(&root, "x", &set(&["a"]), false).unwrap();
+            assert_ne!(stamp(&root).unwrap(), before, "{log}");
+            assert_eq!(base(&root, &a).unwrap(), format!("1\n{log}\n"));
+        }
+        // In an additional working directory the branch file lies in the main repository.
+        let other = root.with_file_name("second");
+        run(&root, &["worktree", "add", "-q", "-b", "second", &other.to_string_lossy()]).unwrap();
+        assert!(stamp(&other).unwrap().files.last().unwrap().is_some());
+        assert!(!rebasing(&other));
+    }
+
+    #[test]
+    fn rollback_keeps_new_files() {
+        let (_t, root) = repo();
+        write(&root, "a", "1\n");
+        write(&root, "b", "1\n");
+        commit(&root, "x", &set(&["a", "b", ".gitignore"]), false).unwrap();
+        write(&root, "a", "2\n");
+        std::fs::remove_file(root.join("b")).unwrap();
+        write(&root, "fresh", "1\n");
+        write(&root, "outside", "1\n");
+        add(&root, &root.join("fresh")).unwrap();
+        assert_eq!(revision(&root, &root.join("a")).unwrap(), "1\n");
+        rollback(&root, &root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "1\n");
+        assert!(root.join("b").exists());
+        assert_eq!(state_of(&root), [("fresh".to_owned(), '?'), ("outside".into(), '?')]);
+        assert!(rollback(&root, &root).is_err());
+    }
+
+    #[test]
+    fn conflict_is_resolved_or_aborted() {
+        let (_t, root) = repo();
+        write(&root, "a", "1\n");
+        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        new_branch(&root, "other", "HEAD", true).unwrap();
+        write(&root, "a", "2\n");
+        commit(&root, "2", &set(&["a"]), false).unwrap();
+        checkout(&root, "main", &info(&root).unwrap()).unwrap();
+        write(&root, "a", "3\n");
+        commit(&root, "3", &set(&["a"]), false).unwrap();
+
+        assert!(merge(&root, "other", false).is_err());
+        assert_eq!(info(&root).unwrap().state, Some("merge"));
+        run(&root, &["merge", "--abort"]).unwrap();
+        assert!(merge(&root, "other", false).is_err());
+        let i = info(&root).unwrap();
+        assert!(i.changes[0].conflict() && !i.merge_message.is_empty());
+        // A file with conflict markers must not get into a commit.
+        assert!(commit(&root, "m", &set(&["a"]), false).is_err());
+        write(&root, "a", "23\n");
+        commit(&root, "m", &set(&["a"]), false).unwrap();
+        assert!(info(&root).unwrap().state.is_none() && changes(&root).unwrap().is_empty());
+        delete_branch(&root, "other", false).unwrap();
+
+        // The same for a rebase finished with the button.
+        new_branch(&root, "second", "HEAD~1", true).unwrap();
+        write(&root, "a", "4\n");
+        commit(&root, "4", &set(&["a"]), false).unwrap();
+        assert!(!rebasing(&root) && rebase(&root, "main").is_err() && rebasing(&root));
+        assert!(resume(&root, "rebase").is_err());
+        write(&root, "a", "5\n");
+        resume(&root, "rebase").unwrap();
+        assert!(info(&root).unwrap().state.is_none());
+        assert!(delete_branch(&root, "main", false).is_ok() || delete_branch(&root, "main", true).is_ok());
+    }
+
+    #[test]
+    fn stash_patch_tag_and_reset() {
+        let (t, root) = repo();
+        write(&root, "a", "1\n");
+        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        assert!(stash(&root, "", true).is_err(), "there is nothing to stash");
+        write(&root, "a", "2\n");
+        let patch = t.path().join("changes.patch");
+        create_patch(&root, &patch).unwrap();
+        stash(&root, "stashed", false).unwrap();
+        assert!(info(&root).unwrap().stashes[0].contains("stashed"));
+        unstash(&root, "pop", 0).unwrap();
+        rollback(&root, &root.join("a")).unwrap();
+        apply_patch(&root, &patch).unwrap();
+        commit(&root, "2", &set(&["a"]), false).unwrap();
+        new_tag(&root, "v1", "note", "HEAD~1").unwrap();
+        assert!(diff(&root, "v1", &root).unwrap().contains("+2"));
+        reset(&root, "hard", "v1").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "1\n");
+        for bad in ["--hard", "", " -x"] {
+            assert!(reset(&root, "soft", bad).is_err() && new_branch(&root, bad, "HEAD", false).is_err());
+        }
+    }
+
+    #[test]
+    fn remote_branch_gets_local_one() {
+        let (t, root) = repo();
+        write(&root, "a", "1\n");
+        commit(&root, "1", &set(&["a", ".gitignore"]), false).unwrap();
+        let far = t.path().join("remote.git");
+        run(t.path(), &["init", "-q", "--bare", "remote.git"]).unwrap();
+        add_remote(&root, "origin", &far.to_string_lossy()).unwrap();
+        run(&root, &["push", "-q", "origin", "main:fresh"]).unwrap();
+        let i = info(&root).unwrap();
+        assert_eq!(i.remote_branches, ["origin/fresh"]);
+        assert!(i.upstream.is_none() && i.outgoing.is_empty());
+        checkout(&root, "origin/fresh", &i).unwrap();
+        let i = info(&root).unwrap();
+        assert_eq!((i.branch.as_str(), i.upstream), ("fresh", Some(("origin".into(), "fresh".into()))));
+        assert_eq!(root_of(&root.join("a")), Some(root.clone()));
+        remove_remote(&root, "origin").unwrap();
+        assert!(info(&root).unwrap().remotes.is_empty());
+    }
+
+    #[test]
+    fn ignored_path_is_exact() {
+        let (_t, root) = repo();
+        std::fs::create_dir(root.join("d[1]")).unwrap();
+        write(&root, "d[1]/x", "");
+        write(&root, "a*", "");
+        write(&root, "ab", "");
+        for p in ["d[1]", "a*", "a*"] {
+            ignore(&root, &root.join(p)).unwrap();
+        }
+        assert_eq!(state_of(&root), [(".gitignore".to_owned(), '?'), ("ab".into(), '?')]);
+        assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap().matches("a\\*").count(), 1);
+        assert_eq!(ignore_line("a ", false), "/a\\ ");
+    }
+
+    #[test]
+    fn github_address_is_recognized() {
+        let page = Some("https://github.com/ola/house".to_owned());
+        for url in ["git@github.com:ola/house.git", "https://github.com/ola/house", "https://ola:token@github.com/ola/house.git/", "ssh://git@github.com:22/ola/house.git"] {
+            assert_eq!(github_page(url), page, "{url}");
+        }
+        for url in ["https://gitlab.com/ola/house", "/home/ola/house.git", "https://github.com.bad.example/ola/house", "https://github.com/ola", ""] {
+            assert_eq!(github_page(url), None, "{url}");
+        }
+        assert_eq!(clone_name("git@github.com:ola/house.git"), "house");
+        assert_eq!(clone_name("https://github.com/ola/house/"), "house");
+    }
+}

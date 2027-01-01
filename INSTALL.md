@@ -1,0 +1,176 @@
+# Installing ControllerCodeStudio
+
+The program is built from source. Choose your system:
+
+- [Linux](#linux)
+- [Windows](#windows)
+- [macOS](#macos)
+
+The program has been tested on Linux. Code for Windows and macOS exists, but neither the program nor the instructions below
+have been tested on these systems.
+
+## Requirements
+
+- **To build the program:** Rust 1.95 or newer, a C compiler and `git`.
+- **To work with ESP-IDF:** `git`, `cmake`, `ninja` and `python3`.
+
+ESP-IDF itself does not have to be installed beforehand: the program downloads it after it is started (see [After installation](#after-installation)).
+
+# Linux
+
+### 1. Required programs
+
+Debian, Ubuntu and derivatives:
+
+```sh
+sudo apt install build-essential curl git cmake ninja-build python3 python3-venv
+```
+
+Fedora:
+
+```sh
+sudo dnf install gcc gcc-c++ make curl git cmake ninja-build python3
+```
+
+Arch Linux:
+
+```sh
+sudo pacman -S --needed base-devel curl git cmake ninja python
+```
+
+Rust from [rustup.rs](https://rustup.rs) (the version in the system repository is sometimes too old):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+After the installation open a new terminal and check the version with `rustc --version`.
+
+### 2. Building and running
+
+```sh
+git clone https://github.com/endriuh/ControllerCodeStudio.git
+cd ControllerCodeStudio
+cargo run --release
+# directly with a project:
+cargo run --release -- /path/to/project
+```
+
+The finished program is the file `target/release/ControllerCodeStudio`.
+
+### 3. Access to the serial port
+
+Flashing and the monitor usually require the `dialout` group:
+
+```sh
+sudo usermod -aG dialout $USER
+```
+
+On Arch Linux the group is called `uucp`. The change takes effect after you log in again.
+
+### 4. Shortcut to the program
+
+**Settings → General** has the buttons **Create desktop shortcut** and **Create start menu shortcut**.
+
+- The program itself recognizes whether it runs as a regular file, AppImage or Flatpak.
+- If a shortcut to the program is already there, even under another name, a second one is not created.
+- After moving the program file, create the shortcut again.
+- Flatpak adds itself to the menu, and without access to the desktop the program shows the command that grants it.
+
+# Windows
+
+Enter the commands in PowerShell.
+
+### 1. Required programs
+
+```powershell
+winget install Rustlang.Rustup
+winget install Git.Git
+winget install Kitware.CMake
+winget install Ninja-build.Ninja
+winget install Python.Python.3.12
+```
+
+You also need **Visual Studio Build Tools** with the “Desktop development with C++” workload
+([download](https://visualstudio.microsoft.com/visual-cpp-build-tools/)).
+
+After the installation open a new PowerShell window and check the version with `rustc --version`.
+
+### 2. Building and running
+
+```powershell
+git clone https://github.com/endriuh/ControllerCodeStudio.git
+cd ControllerCodeStudio
+cargo run --release
+# directly with a project:
+cargo run --release -- C:\path\to\project
+```
+
+The finished program is the file `target\release\ControllerCodeStudio.exe`.
+
+### 3. Access to the serial port
+
+No additional permissions are needed. If the board is not on the list of ports (`COM3`, `COM4`…), install the driver for its USB chip,
+most often CP210x or CH340.
+
+### 4. Shortcut to the program
+
+**Settings → General** has the buttons **Create desktop shortcut** and **Create start menu shortcut**.
+After moving the program file, create the shortcut again.
+
+# macOS
+
+### 1. Required programs
+
+The C compiler from Apple:
+
+```sh
+xcode-select --install
+```
+
+The other programs through [Homebrew](https://brew.sh):
+
+```sh
+brew install git cmake ninja python
+```
+
+Rust from [rustup.rs](https://rustup.rs):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+After the installation open a new terminal and check the version with `rustc --version`.
+
+### 2. Building and running
+
+```sh
+git clone https://github.com/endriuh/ControllerCodeStudio.git
+cd ControllerCodeStudio
+cargo run --release
+# directly with a project:
+cargo run --release -- /path/to/project
+```
+
+The finished program is the file `target/release/ControllerCodeStudio`.
+
+### 3. Access to the serial port
+
+No additional permissions are needed. If the board is not on the list of ports, install the driver for its USB chip,
+most often CP210x or CH340.
+
+### 4. Shortcut to the program
+
+The program does not create shortcuts on macOS. While it is running, you can keep it in the Dock.
+
+## After installation
+
+At the first start open **Tools → ESP32** and download the chosen ESP-IDF version, or point to the `espressif` directory if you already have it
+on disk. Default installation location:
+
+| System | Directory |
+|---|---|
+| Linux, macOS | `~/.espressif` |
+| Windows | `C:\Espressif` |
+
+The next steps are described in [README.md](README.md#getting-started).

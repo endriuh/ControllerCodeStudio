@@ -386,7 +386,12 @@ pub fn info(root: &Path) -> Result<Info, String> {
 }
 
 fn has_head(root: &Path) -> bool {
-    run(root, &["rev-parse", "-q", "--verify", "HEAD"]).is_ok()
+    last_commit(root).is_some()
+}
+
+/// The hash of the last commit; `None` before the first one.
+pub fn last_commit(root: &Path) -> Option<String> {
+    run(root, &["rev-parse", "-q", "--verify", "HEAD"]).ok().map(|t| t.trim().to_owned())
 }
 
 // ------------------------------------------------------------ preview

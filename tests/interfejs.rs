@@ -4397,6 +4397,52 @@ fn git_history_is_divided_into_parts() {
     assert!(h.query_by_label("static int counter = 5;").is_none());
 }
 
+/// Changes not committed yet look like the Git history, but without the commits.
+#[test]
+fn git_show_diff_looks_like_history() {
+    use controller_code_studio::git_ui::{Act, View};
+    use egui::accesskit::Role;
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    let main = p.join("main/main.c");
+    let mut h = harness(&t.path().join("cfg"));
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    assert!(h.state_mut().open_project(&p));
+    // Without changes there is only a message.
+    h.state_mut().git(Act::Diff, &main);
+    wait(&mut h, "message", 6, |h| !h.state().toasts.is_empty());
+    assert!(matches!(h.state().git.view, View::Output));
+    h.state_mut().toasts.clear();
+
+    std::fs::write(&main, MAIN.replace("counter = 0", "counter = 5").replace("    led_set(1); // led_set in a comment\n", "")).unwrap();
+    std::fs::write(p.join("main/fresh.c"), "int fresh;\n").unwrap();
+    std::fs::remove_file(p.join("main/led.h")).unwrap();
+    h.state_mut().git(Act::Diff, &p.join("main"));
+    git_wait(&mut h, "files", 6, |h| h.query_by_label("main.c: Modified file").is_some());
+    h.get_by_label("main.c: Modified file").click();
+    git_wait(&mut h, "differences", 6, |h| h.query_by_label("static int counter = 5;").is_some());
+    shot(&mut h, "git-show-diff");
+    let [old, new] = ["static int counter = 0;", "static int counter = 5;"].map(|l| h.get_by_label(l).rect());
+    assert!(old.left() == new.left() && old.bottom() <= new.top() + 1.0, "{old:?} {new:?}");
+    let row = h.get_by_label("main.c: Modified file").rect();
+    let bars = |h: &H| h.get_all_by_role(Role::Splitter).filter(|s| s.rect().y_range().contains(row.center().y) && s.rect().left() > row.left()).count();
+    assert_eq!(bars(&h), 1);
+    h.state_mut().git.sizes.unified = false;
+    h.run_steps(3);
+    shot(&mut h, "git-show-diff-sides");
+    h.state_mut().git.sizes.unified = true;
+    h.get_by_label_contains("fresh.c: ").click();
+    git_wait(&mut h, "new file", 6, |h| h.query_by_label("int fresh;").is_some());
+
+    // A single file has no list; read again after the changes are undone, it is empty.
+    h.state_mut().git(Act::Diff, &main);
+    git_wait(&mut h, "one file", 6, |h| h.query_by_label("static int counter = 5;").is_some());
+    assert!(h.query_by_label("main.c: Modified file").is_none() && bars(&h) == 0);
+    std::fs::write(&main, MAIN).unwrap();
+    h.state_mut().git(Act::Diff, &main);
+    git_wait(&mut h, "no changes", 6, |h| h.query_by_label("There are no changes.").is_some());
+}
+
 #[test]
 fn git_changes_and_conflicts_in_editor() {
     use controller_code_studio::changes::Kind;

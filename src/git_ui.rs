@@ -159,7 +159,8 @@ impl Act {
             Self::Log => (Icon::LOG, None),
             Self::Add => (Icon::PLUS, None),
             Self::Ignore => (Icon::IGNORE, None),
-            Self::Diff => (Icon::DIFF, None),
+            // White leaves the colors of the file.
+            Self::Diff => (Icon::DIFF, Some(Color32::WHITE)),
             Self::History => (Icon::HISTORY, None),
             _ => return None,
         })
@@ -489,7 +490,7 @@ impl App {
                 let path = if act == Act::Log { root.clone() } else { path };
                 self.git_log(root, path, title);
             }
-            Act::Diff => self.git_view(move || git::diff(&root, "", &path).map(|t| text_view(title, &t, true))),
+            Act::Diff => self.git_view(move || Log::changes(root, path, title).map(|log| View::Log(Box::new(log)))),
             Act::Blame => self.git_view(move || git::blame(&root, &path).map(|t| text_view(title, &t, false))),
             Act::Revision => self.git_view(move || git::revision(&root, &path).map(|t| text_view(title, &t, false))),
             Act::CreatePatch | Act::ApplyPatch => {
@@ -691,6 +692,10 @@ impl App {
             }
             Reply::View(_) if self.project.is_none() => {}
             Reply::View(Ok(View::Text { title, lines, .. })) if lines.is_empty() => self.toast(tr!("git.empty", title), false),
+            // Differences that are already shown become empty when they are read again.
+            Reply::View(Ok(View::Log(log))) if log.unchanged() && !self.git.log().is_some_and(|old| old.working()) => {
+                self.toast(tr!("git.empty", title = log.title), false);
+            }
             Reply::View(Ok(View::Log(mut log))) => {
                 if let Some(old) = self.git.any_log() {
                     log.keep(old);
@@ -957,14 +962,16 @@ impl App {
                 View::Text { title, .. } => _ = ui.add(egui::Label::new(title).truncate()),
                 View::Log(log) => {
                     if ui.add(Icon::RESET.only()).on_hover_text(tr!("git.refresh")).clicked() {
-                        again = Some((log.root.clone(), log.path().to_owned(), log.title.clone()));
+                        again = Some((log.root.clone(), log.path().to_owned(), log.title.clone(), log.working()));
                     }
                     ui.add(egui::Label::new(&log.title).truncate());
                 }
                 View::Output => {}
             }
-            if let Some((root, path, title)) = again {
-                self.git_log(root, path, title);
+            match again {
+                Some((_, path, _, true)) => self.git(Act::Diff, &path),
+                Some((root, path, title, false)) => self.git_log(root, path, title),
+                None => {}
             }
         });
         let dark = self.settings.dark;
@@ -1019,10 +1026,10 @@ fn no_icon() -> Atom<'static> {
 /// Text row by row; only the visible ones are drawn.
 pub(crate) fn text_lines(ui: &mut Ui, id: &str, lines: &[String], diff: bool, dark: bool, height: f32) {
     let row = ui.text_style_height(&egui::TextStyle::Monospace);
-    let (green, purple, blue) = if dark {
-        (Color32::from_rgb(0x8F, 0xCB, 0x7A), Color32::from_rgb(0xC5, 0x86, 0xF0), Color32::from_rgb(0x6C, 0xB6, 0xF0))
+    let (green, gray, blue) = if dark {
+        (Color32::from_rgb(0x8F, 0xCB, 0x7A), Color32::from_rgb(0x8B, 0x90, 0x9A), Color32::from_rgb(0x6C, 0xB6, 0xF0))
     } else {
-        (Color32::from_rgb(0x11, 0x63, 0x29), Color32::from_rgb(0x7B, 0x2F, 0xA8), Color32::from_rgb(0x0B, 0x5C, 0x9E))
+        (Color32::from_rgb(0x11, 0x63, 0x29), Color32::from_rgb(0x63, 0x68, 0x72), Color32::from_rgb(0x0B, 0x5C, 0x9E))
     };
     ScrollArea::both().id_salt(id).auto_shrink([false, height.is_finite()]).max_height(height).show_rows(ui, row, lines.len(), |ui, rows| {
         for l in &lines[rows] {
@@ -1031,7 +1038,7 @@ pub(crate) fn text_lines(ui: &mut Ui, id: &str, lines: &[String], diff: bool, da
                 text = match l.as_bytes().first() {
                     _ if ["diff ", "+++ ", "--- ", "commit "].iter().any(|p| l.starts_with(p)) => text.strong(),
                     Some(b'+') => text.color(green),
-                    Some(b'-') => text.color(purple),
+                    Some(b'-') => text.color(gray),
                     Some(b'@') => text.color(blue),
                     _ => text,
                 };

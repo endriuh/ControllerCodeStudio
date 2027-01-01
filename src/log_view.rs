@@ -1,5 +1,6 @@
 //! The Git history in the “Git” tab: the commits, the files of the chosen commit and the differences of the chosen file. The parts are
 //! separated by lines that can be dragged. The history of a single file has no file list.
+//! Changes that are not in a commit yet look the same, only without the list of commits.
 
 use crate::app::{App, Msg};
 use crate::commit_ui::{Sizes, divide, file_tree, part};
@@ -28,6 +29,8 @@ pub struct Log {
     /// The name of a single file before and after every commit.
     names: Option<Vec<(String, String)>>,
     pub commits: Vec<Commit>,
+    /// Changes not committed yet, compared with the last commit: they are the only entry of `commits`, with an empty hash.
+    working: bool,
     authors: BTreeSet<String>,
     chosen: usize,
     files: Option<Result<Vec<Change>, String>>,
@@ -52,7 +55,38 @@ impl Log {
         let commits = git::log(&root, &path)?;
         let names = if path == root || path.is_dir() { None } else { Some(git::names(&root, &path, &commits)?) };
         let authors = commits.iter().map(|c| c.author.clone()).collect();
-        Ok(Self { title, root, path, names, commits, authors, chosen: 0, files: None, closed: BTreeSet::new(), file: None, diff: None })
+        Ok(Self { title, root, path, names, commits, working: false, authors, chosen: 0, files: None, closed: BTreeSet::new(), file: None, diff: None })
+    }
+
+    /// Changes in `path` since the last commit. Waits for `git`, so call it in a thread.
+    pub fn changes(root: PathBuf, path: PathBuf, title: String) -> Result<Self, String> {
+        let files = git::changes_in(&root, &path)?;
+        let rel = git::relative(&root, &path);
+        let single = files.len() == 1 && files[0].path == rel;
+        let commits = vec![Commit { parent: git::last_commit(&root).unwrap_or_default(), ..Commit::default() }];
+        Ok(Self {
+            title,
+            root,
+            path,
+            names: single.then(|| vec![(rel.clone(), rel)]),
+            commits,
+            working: true,
+            authors: BTreeSet::new(),
+            chosen: 0,
+            files: Some(Ok(files)),
+            closed: BTreeSet::new(),
+            file: None,
+            diff: None,
+        })
+    }
+
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
+    /// There is nothing to commit.
+    pub fn unchanged(&self) -> bool {
+        self.working && matches!(&self.files, Some(Ok(f)) if f.is_empty())
     }
 
     pub fn path(&self) -> &Path {
@@ -65,7 +99,7 @@ impl Log {
 
     /// After the history is read again the same commit and file stay chosen.
     pub fn keep(&mut self, old: &Self) {
-        if self.path != old.path {
+        if self.path != old.path || self.working != old.working {
             return;
         }
         let hash = old.commits.get(old.chosen).map(|c| &c.hash);
@@ -85,7 +119,7 @@ impl Log {
         }
         if let Ok(list) = &mut files {
             // The history of a folder shows only what lies in it.
-            if self.path != self.root {
+            if !self.working && self.path != self.root {
                 let dir = git::relative(&self.root, &self.path) + "/";
                 list.retain(|c| c.path.starts_with(&dir));
             }
@@ -107,6 +141,13 @@ impl App {
     pub(crate) fn log_choose(&mut self, n: usize) {
         let Some(log) = self.git.log() else { return };
         let Some(c) = log.commits.get(n) else { return };
+        if log.working {
+            if let Some(files) = log.files.take() {
+                let (root, hash) = (log.root.clone(), c.hash.clone());
+                log.accept_files(&root, &hash, files);
+            }
+            return self.log_diff();
+        }
         (log.chosen, log.files, log.diff) = (n, None, None);
         if let Some(names) = &log.names {
             log.file = names.get(n).map(|(_, new)| new.clone());
@@ -125,10 +166,12 @@ impl App {
         let (Some(c), Some(file)) = (log.commits.get(log.chosen), log.file.clone()) else { return };
         let old = log.names.as_ref().and_then(|n| n.get(log.chosen)).map_or_else(|| file.clone(), |(old, _)| old.clone());
         let (root, hash) = (log.root.clone(), c.hash.clone());
+        let working = log.working;
         log.diff = None;
         self.job(move || {
             let lang = Lang::from_path(Path::new(&file));
-            let diff = git::commit_sides(&root, &hash, &old, &file).map(|(old, new)| Box::new(Diff::new(old, new, lang)));
+            let sides = if working { git::sides(&root, &root.join(&file)) } else { git::commit_sides(&root, &hash, &old, &file) };
+            let diff = sides.map(|(old, new)| Box::new(Diff::new(old, new, lang)));
             Msg::Git(Reply::LogDiff { root, hash, file, diff })
         });
     }
@@ -158,15 +201,19 @@ pub fn show(ui: &mut Ui, log: &mut Log, sizes: &mut Sizes, settings: &Settings) 
     ui.advance_cursor_after_rect(area);
     let mut click = None;
     let single = log.names.is_some();
-    let (left, mut right) = divide(ui, "log-commits", area, false, &mut sizes.log, [200.0, if single { 200.0 } else { 330.0 }]);
-    part(ui, "log-commits-part", left, |ui| commits(ui, log, settings.dark, &mut click));
+    let mut right = area;
+    if !log.working {
+        let left;
+        (left, right) = divide(ui, "log-commits", area, false, &mut sizes.log, [200.0, if single { 200.0 } else { 330.0 }]);
+        part(ui, "log-commits-part", left, |ui| commits(ui, log, settings.dark, &mut click));
+    }
     if !single {
         let files;
         (files, right) = divide(ui, "log-files", right, false, &mut sizes.log_files, [120.0, 190.0]);
         part(ui, "log-files-part", files, |ui| match &log.files {
             None => _ = ui.spinner(),
             Some(Err(e)) => _ = ui.colored_label(ui.visuals().error_fg_color, e),
-            Some(Ok(list)) if list.is_empty() => _ = ui.weak(tr!("git.no_files")),
+            Some(Ok(list)) if list.is_empty() => _ = ui.weak(if log.working { tr!("git.no_changes") } else { tr!("git.no_files") }),
             Some(Ok(list)) => {
                 let shown = log.file.as_deref();
                 let file = file_tree(ui, &log.root, list, &mut log.closed, shown, None);
@@ -305,7 +352,8 @@ fn differences(ui: &mut Ui, log: &mut Log, sizes: &mut Sizes, settings: &Setting
                 d.toolbar(ui);
             });
             let file = log.file.as_deref().unwrap_or_default();
-            let new = format!("{} ({})", c.short, file.rsplit('/').next().unwrap_or_default());
+            let name = file.rsplit('/').next().unwrap_or_default();
+            let new = format!("{} ({name})", if log.working { tr!("git.your_version") } else { &c.short });
             // The first commit has nothing before it.
             let old = if c.parent.is_empty() { "–" } else { &c.parent };
             d.show(ui, &settings.colors, settings.dark, [old, &new], &mut sizes.sides);

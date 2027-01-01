@@ -80,6 +80,7 @@ impl Icon {
     pub const UNDO: Self = mark!("undo", "");
     pub const LOG: Self = mark!("log", "");
     pub const HISTORY: Self = mark!("history", "");
+    /// The only mark with its own colors: a blue and a green arrow. Draw it in white.
     pub const DIFF: Self = mark!("diff", "");
     pub const IGNORE: Self = mark!("ignore", "");
 

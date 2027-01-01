@@ -29,11 +29,17 @@ pub struct Sizes {
     pub commits: f32,
     /// Whether the differences are visible.
     pub diff: bool,
+    /// The commits of the Git history to the left of the files and differences.
+    pub log: f32,
+    /// The files to the left of the differences in the Git history.
+    pub log_files: f32,
+    /// The differences in the Git history are in a single column.
+    pub unified: bool,
 }
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self { files: 0.5, top: 0.5, commits: 0.5, diff: true }
+        Self { files: 0.5, top: 0.5, commits: 0.5, diff: true, log: 0.45, log_files: 0.32, unified: true }
     }
 }
 
@@ -147,7 +153,7 @@ pub fn window_size(ui: &Ui, kind: &Kind, info: Option<&Info>) -> Option<Vec2> {
 // ------------------------------------------------------------ parts of the windows
 
 /// Divides the area with a line that can be dragged, `down` one below the other. `min` are the smallest sizes of both parts.
-fn divide(ui: &mut Ui, id: &str, area: Rect, down: bool, share: &mut f32, min: [f32; 2]) -> (Rect, Rect) {
+pub(crate) fn divide(ui: &mut Ui, id: &str, area: Rect, down: bool, share: &mut f32, min: [f32; 2]) -> (Rect, Rect) {
     let (start, length) = if down { (area.top(), area.height()) } else { (area.left(), area.width()) };
     let room = (length - DIVIDER).max(0.0);
     let low = min[0].min(room);
@@ -181,7 +187,7 @@ fn divide(ui: &mut Ui, id: &str, area: Rect, down: bool, share: &mut f32, min: [
 }
 
 /// Draws a part of the window in its place.
-fn part<T>(ui: &mut Ui, id: &str, area: Rect, add: impl FnOnce(&mut Ui) -> T) -> T {
+pub(crate) fn part<T>(ui: &mut Ui, id: &str, area: Rect, add: impl FnOnce(&mut Ui) -> T) -> T {
     let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(area).layout(Layout::top_down(Align::Min)));
     child.set_clip_rect(area.expand(2.0).intersect(ui.clip_rect()));
     add(&mut child)
@@ -221,7 +227,7 @@ enum Line<'a> {
 }
 
 /// Files grouped by folder, with check boxes when they can be `selected`. Returns the clicked file.
-fn file_tree(
+pub(crate) fn file_tree(
     ui: &mut Ui, root: &Path, changes: &[Change], closed: &mut BTreeSet<String>, shown: Option<&str>, mut selected: Option<&mut BTreeSet<String>>,
 ) -> Option<String> {
     let mut folders: BTreeMap<&str, Vec<&Change>> = BTreeMap::new();
@@ -537,7 +543,7 @@ fn diff_part(app: &mut App, ui: &mut Ui, form: &mut CommitForm, i: &Info) {
         Some(Preview { diff: Some(Err(e)), .. }) => _ = ui.weak(e.as_str()),
         Some(Preview { diff: Some(Ok(d)), .. }) => {
             let head = i.recent.first().map_or("HEAD", |c| c.hash.as_str());
-            d.show(ui, &app.settings.colors, app.settings.dark, head);
+            d.show(ui, &app.settings.colors, app.settings.dark, [head, tr!("git.your_version")]);
         }
     }
 }

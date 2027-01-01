@@ -105,6 +105,21 @@ pub fn side_by_side(old: &[&str], new: &[&str], around: Option<usize>) -> (Vec<R
     (rows, starts)
 }
 
+/// Rows of `side_by_side` for a single column: in every difference the deleted lines come before the added ones.
+pub fn one_column(rows: &[Row]) -> (Vec<Row>, Vec<usize>) {
+    let (mut out, mut starts) = (Vec::with_capacity(rows.len()), vec![]);
+    for group in rows.chunk_by(|a, b| matches!((a, b), (Row::Changed(..), Row::Changed(..)))) {
+        if !matches!(group[0], Row::Changed(..)) {
+            out.extend(group);
+            continue;
+        }
+        starts.push(out.len());
+        out.extend(group.iter().filter_map(|r| if let Row::Changed(a @ Some(_), _) = r { Some(Row::Changed(*a, None)) } else { None }));
+        out.extend(group.iter().filter_map(|r| if let Row::Changed(_, b @ Some(_)) = r { Some(Row::Changed(None, *b)) } else { None }));
+    }
+    (out, starts)
+}
+
 /// Moves line numbers from the text `old` to `new`. Lines that no longer exist disappear from the list.
 pub fn move_lines<T>(old: &str, new: &str, items: &mut Vec<T>, line: impl Fn(&mut T) -> &mut usize) {
     let (old, new): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
@@ -296,6 +311,16 @@ mod tests {
         assert_eq!((rows.len(), starts), (21, vec![10]));
         assert_eq!(side_by_side(&old, &old, Some(2)), (vec![Row::Skipped(20)], vec![]));
         assert_eq!(side_by_side(&[], &["a"], Some(2)), (vec![Row::Changed(None, Some(0))], vec![0]));
+    }
+
+    #[test]
+    fn one_column_puts_deleted_lines_first() {
+        let (rows, _) = side_by_side(&["a", "b", "c", "d"], &["a", "x", "y", "z", "d"], None);
+        let (rows, starts) = one_column(&rows);
+        let changed = |a, b| Row::Changed(a, b);
+        let middle = [changed(Some(1), None), changed(Some(2), None), changed(None, Some(1)), changed(None, Some(2)), changed(None, Some(3))];
+        assert_eq!(rows, [&[Row::Same(0, 0)], &middle[..], &[Row::Same(3, 4)]].concat());
+        assert_eq!(starts, [1]);
     }
 
     #[test]

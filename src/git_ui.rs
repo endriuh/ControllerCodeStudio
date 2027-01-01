@@ -7,10 +7,11 @@ use crate::dialogs::{self, Dialog};
 use crate::diff_view::Diff;
 use crate::git::{self, Change, Commit, Host, Info, Page};
 use crate::icons::{GAP, Icon};
+use crate::log_view::{self, Log};
 use crate::shortcuts::Command;
 use crate::terminal::Terminal;
 use crate::text_menu::text_field;
-use crate::ui::{ACCENT, DANGER, row_button, row_list};
+use crate::ui::{ACCENT, DANGER};
 use egui::containers::menu::SubMenuButton;
 use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
 use std::collections::HashMap;
@@ -144,6 +145,9 @@ pub enum Reply {
     Preview { root: PathBuf, file: String, diff: Result<Box<Diff>, String> },
     /// Files of the commits in the “Push” window.
     Files { root: PathBuf, files: Result<HashMap<String, Vec<Change>>, String> },
+    /// Files of the commit chosen in the Git history, and the differences of one of them.
+    LogFiles { root: PathBuf, hash: String, files: Result<Vec<Change>, String> },
+    LogDiff { root: PathBuf, hash: String, file: String, diff: Result<Box<Diff>, String> },
     Page(Result<String, String>),
     /// The file text from the last commit for which the repository state was given.
     Base { path: PathBuf, stamp: git::Stamp, text: Option<String> },
@@ -163,7 +167,7 @@ pub enum View {
     /// The result of a command from the terminal, or nothing.
     Output,
     Text { title: String, lines: Vec<String>, diff: bool },
-    Log { title: String, root: PathBuf, commits: Vec<Commit> },
+    Log(Box<Log>),
 }
 
 fn text_view(title: String, text: &str, diff: bool) -> View {
@@ -213,6 +217,19 @@ impl Default for State {
 impl State {
     pub(crate) fn running(&self) -> bool {
         self.term.as_ref().is_some_and(Terminal::running)
+    }
+
+    /// The Git history, when it is shown.
+    pub(crate) fn log(&mut self) -> Option<&mut Log> {
+        if let View::Log(log) = &mut self.view { Some(log) } else { None }
+    }
+
+    /// The Git history, also when a commit opened from it covers it.
+    pub(crate) fn any_log(&mut self) -> Option<&mut Log> {
+        match (&mut self.view, &mut self.back) {
+            (View::Log(log), _) | (_, Some(View::Log(log))) => Some(log),
+            _ => None,
+        }
     }
 
     pub(crate) fn can_clear(&self) -> bool {
@@ -423,7 +440,7 @@ impl App {
             Act::Ignore => self.git_run(&root.clone(), &title, Then::Close, move || git::ignore(&root, &path)),
             Act::Log | Act::History => {
                 let path = if act == Act::Log { root.clone() } else { path };
-                self.git_view(move || git::log(&root, &path).map(|commits| View::Log { title, root, commits }));
+                self.git_log(root, path, title);
             }
             Act::Diff => self.git_view(move || git::diff(&root, "", &path).map(|t| text_view(title, &t, true))),
             Act::Blame => self.git_view(move || git::blame(&root, &path).map(|t| text_view(title, &t, false))),
@@ -462,6 +479,10 @@ impl App {
             let info = git::info(&root).map(Box::new);
             Msg::Git(Reply::Info(root, info))
         });
+    }
+
+    fn git_log(&self, root: PathBuf, path: PathBuf, title: String) {
+        self.git_view(move || Log::read(root, path, title).map(|log| View::Log(Box::new(log))));
     }
 
     fn git_view(&self, f: impl FnOnce() -> Result<View, String> + Send + 'static) {
@@ -594,9 +615,29 @@ impl App {
             }
             Reply::View(_) if self.project.is_none() => {}
             Reply::View(Ok(View::Text { title, lines, .. })) if lines.is_empty() => self.toast(tr!("git.empty", title), false),
+            Reply::View(Ok(View::Log(mut log))) => {
+                if let Some(old) = self.git.any_log() {
+                    log.keep(old);
+                }
+                let chosen = log.chosen();
+                self.git_show(View::Log(log));
+                self.log_choose(chosen);
+            }
+            Reply::LogFiles { root, hash, files } => {
+                if let Some(log) = self.git.any_log()
+                    && log.accept_files(&root, &hash, files)
+                {
+                    self.log_diff();
+                }
+            }
+            Reply::LogDiff { root, hash, file, diff } => {
+                if let Some(log) = self.git.any_log() {
+                    log.accept_diff(&root, &hash, &file, diff);
+                }
+            }
             Reply::View(Ok(view)) => {
                 // From the commit preview one can return to the history.
-                let commit = matches!(&view, View::Text { .. }) && matches!(self.git.view, View::Log { .. }) && self.tab == Tab::Git;
+                let commit = matches!(&view, View::Text { .. }) && matches!(self.git.view, View::Log(_)) && self.tab == Tab::Git;
                 let old = std::mem::replace(&mut self.git.view, View::Output);
                 self.git_show(view);
                 self.git.back = commit.then_some(old);
@@ -828,16 +869,24 @@ impl App {
             {
                 t.kill();
             }
+            let mut again = None;
             match &self.git.view {
-                View::Text { title, .. } | View::Log { title, .. } => {
-                    ui.add(egui::Label::new(title).truncate());
+                View::Text { title, .. } => _ = ui.add(egui::Label::new(title).truncate()),
+                View::Log(log) => {
+                    if ui.add(Icon::RESET.only()).on_hover_text(tr!("git.refresh")).clicked() {
+                        again = Some((log.root.clone(), log.path().to_owned(), log.title.clone()));
+                    }
+                    ui.add(egui::Label::new(&log.title).truncate());
                 }
                 View::Output => {}
             }
+            if let Some((root, path, title)) = again {
+                self.git_log(root, path, title);
+            }
         });
         let dark = self.settings.dark;
-        let mut open = None;
-        match &self.git.view {
+        let mut click = None;
+        match &mut self.git.view {
             View::Output => {
                 let focus = std::mem::take(&mut self.focus_terminal);
                 match &mut self.git.term {
@@ -851,42 +900,25 @@ impl App {
                 }
             }
             View::Text { lines, diff, .. } => text_lines(ui, "git-text", lines, *diff, dark, f32::INFINITY),
-            View::Log { root, commits, .. } => row_list(ui, |ui| {
-                for c in commits {
-                    let r = row_button(ui, |ui| {
-                        let author: String = c.author.chars().take(18).collect();
-                        ui.label(RichText::new(format!("{:<10}{:<18}{author:<20}", c.short, c.date)).monospace().size(12.5));
-                        if !c.refs.is_empty() {
-                            ui.colored_label(if dark { BLUE } else { Color32::from_rgb(0x0B, 0x5C, 0x9E) }, &c.refs);
-                            ui.add_space(8.0);
-                        }
-                        ui.label(&c.subject);
-                    });
-                    if r.clicked() {
-                        open = Some((root.clone(), c.clone(), None));
-                    }
-                    r.context_menu(|ui| {
-                        if ui.button(tr!("git.copy_hash")).clicked() {
-                            ui.copy_text(c.hash.clone());
-                            ui.close();
-                        }
-                        for act in [Act::NewBranch, Act::NewTag, Act::Reset] {
-                            if ui.button(act.label()).clicked() {
-                                open = Some((root.clone(), c.clone(), Some(act)));
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-            }),
+            View::Log(log) => click = log_view::show(ui, log, &mut self.git.sizes, &self.settings),
         }
-        let Some((root, c, act)) = open else { return };
-        let Some(act) = act else {
-            return self.git_view(move || {
-                let title = format!("{} {}", c.short, c.subject);
-                git::show_commit(&root, &c.hash).map(|t| text_view(title, &t, true))
-            });
-        };
+        if let Some(click) = click {
+            self.log_click(click);
+        }
+    }
+
+    /// The description and all changes of a commit as text.
+    pub(crate) fn git_whole_commit(&mut self, c: Commit) {
+        let Some(root) = self.git.log().map(|l| l.root.clone()) else { return };
+        self.git_view(move || {
+            let title = format!("{} {}", c.short, c.subject);
+            git::show_commit(&root, &c.hash).map(|t| text_view(title, &t, true))
+        });
+    }
+
+    /// A command window for a commit from the history.
+    pub(crate) fn git_at_commit(&mut self, act: Act, c: Commit) {
+        let Some(root) = self.git.log().map(|l| l.root.clone()) else { return };
         self.git(act, &root);
         if let Some(Dialog::Git(w)) = &mut self.dialog
             && let Kind::NewBranch { from: at, .. } | Kind::NewTag { on: at, .. } | Kind::Reset { to: at, .. } = &mut w.kind

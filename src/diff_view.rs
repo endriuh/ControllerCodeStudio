@@ -1,4 +1,4 @@
-//! Two versions of a file side by side, with the line numbers between them.
+//! Two versions of a file side by side, with the line numbers between them, or in a single column.
 
 use crate::changes::{self, Row};
 use crate::editor::{self, MAX_HIGHLIGHT};
@@ -60,6 +60,8 @@ pub struct Diff {
     starts: Vec<usize>,
     /// Long unchanged parts are hidden.
     folded: bool,
+    /// A single column: deleted lines above the added ones.
+    unified: bool,
     /// The difference chosen with the arrows.
     at: usize,
     /// The row to scroll to.
@@ -76,7 +78,7 @@ impl Diff {
         let width = |l: &str| l.chars().take(MAX_LINE).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
         let widest = old.lines().chain(new.lines()).map(width).max().unwrap_or(0);
         let (old, new) = (Side::new(old, lang), Side::new(new, lang));
-        let mut d = Self { old, new, rows: vec![], starts: vec![], folded: true, at: 0, goto: None, widest, shift: 0.0 };
+        let mut d = Self { old, new, rows: vec![], starts: vec![], folded: true, unified: false, at: 0, goto: None, widest, shift: 0.0 };
         d.arrange();
         d
     }
@@ -84,8 +86,8 @@ impl Diff {
     /// Keeps the view from before the file was read again.
     pub fn keep_view(&mut self, before: &Self) {
         self.shift = before.shift;
-        if self.folded != before.folded {
-            self.folded = before.folded;
+        if (self.folded, self.unified) != (before.folded, before.unified) {
+            (self.folded, self.unified) = (before.folded, before.unified);
             self.arrange();
         }
         self.at = before.at.min(self.starts.len().saturating_sub(1));
@@ -94,6 +96,17 @@ impl Diff {
     fn arrange(&mut self) {
         let (old, new): (Vec<_>, Vec<_>) = (self.old.text.split_inclusive('\n').collect(), self.new.text.split_inclusive('\n').collect());
         (self.rows, self.starts) = changes::side_by_side(&old, &new, self.folded.then_some(AROUND));
+        if self.unified {
+            (self.rows, self.starts) = changes::one_column(&self.rows);
+        }
+    }
+
+    pub fn set_unified(&mut self, unified: bool) {
+        if self.unified != unified {
+            self.unified = unified;
+            self.arrange();
+            self.goto = self.starts.get(self.at).copied();
+        }
     }
 
     fn set_folded(&mut self, folded: bool) {
@@ -119,8 +132,8 @@ impl Diff {
         ui.weak(tr!("git.differences_count", count));
     }
 
-    /// Fills the remaining place. `revision` describes the left side.
-    pub fn show(&mut self, ui: &mut Ui, colors: &Colors, dark: bool, revision: &str) {
+    /// Fills the remaining place. `revisions` describe the old and the new text.
+    pub fn show(&mut self, ui: &mut Ui, colors: &Colors, dark: bool, revisions: [&str; 2]) {
         let font = TextStyle::Monospace.resolve(ui.style());
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let row_h = (ui.fonts_mut(|f| f.row_height(&font)) * 1.15).round();
@@ -129,14 +142,18 @@ impl Diff {
         let mut area = ui.available_rect_before_wrap();
         ui.advance_cursor_after_rect(area);
         // The bars have their own place, so that they do not cover the text.
-        let half = ((area.width() - BAR) / 2.0 - numbers).max(0.0);
-        let right = area.left() + half + 2.0 * numbers;
+        let half = if self.unified { area.width() - BAR - 2.0 * numbers } else { (area.width() - BAR) / 2.0 - numbers }.max(0.0);
+        // In a single column the numbers of both versions come before the text.
+        let before = if self.unified { 0.0 } else { half };
+        let right = area.left() + before + 2.0 * numbers;
 
         let weak = ui.visuals().weak_text_color();
         let body = TextStyle::Body.resolve(ui.style());
         let head = area.with_max_y(area.top() + 20.0);
-        for (x, text) in [(area.left(), revision), (right, tr!("git.your_version"))] {
-            let clip = Rect::from_min_size(pos2(x, head.top()), vec2(half, head.height()));
+        let both = if self.unified { format!("{} → {}", revisions[0], revisions[1]) } else { String::new() };
+        let heads = if self.unified { [(area.left(), both.as_str()), (right, "")] } else { [(area.left(), revisions[0]), (right, revisions[1])] };
+        for (x, text) in heads {
+            let clip = Rect::from_min_size(pos2(x, head.top()), vec2(if self.unified { area.width() } else { half }, head.height()));
             ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())).text(pos2(x + LEFT, head.center().y), Align2::LEFT_CENTER, text, body.clone(), weak);
         }
         area.min.y = head.bottom();
@@ -192,20 +209,29 @@ impl Diff {
                         (a, b, fills)
                     }
                 };
-                let borders = [rect.left() + half, right].map(|x| egui::Shape::vline(x, rect.y_range(), border));
-                let middle = rect.left() + half + numbers;
+                let borders = [rect.left() + before, right].map(|x| egui::Shape::vline(x, rect.y_range(), border));
+                let middle = rect.left() + before + numbers;
                 let chosen = self.starts.get(self.at) == Some(&n);
                 for (side, line, fill, x, number, salt) in
                     [(&self.old, old, fills[0], rect.left(), middle, 0), (&self.new, new, fills[1], right, right, 1)]
                 {
-                    let text = Rect::from_min_size(pos2(x, rect.top()), vec2(half, row_h));
-                    let whole = if salt == 0 { text.with_max_x(middle) } else { text.with_min_x(middle) };
-                    ui.painter().rect_filled(whole, 0.0, fill);
+                    let text = Rect::from_min_size(pos2(if self.unified { right } else { x }, rect.top()), vec2(half, row_h));
+                    let whole = if self.unified {
+                        text.with_min_x(rect.left())
+                    } else if salt == 0 {
+                        text.with_max_x(middle)
+                    } else {
+                        text.with_min_x(middle)
+                    };
+                    if line.is_some() || !self.unified {
+                        ui.painter().rect_filled(whole, 0.0, fill);
+                    }
                     let Some(line) = line else { continue };
                     let color = if chosen { ui.visuals().strong_text_color() } else { weak };
                     let at = pos2(number - 0.75 * char_w, rect.center().y);
                     ui.painter().text(at, Align2::RIGHT_CENTER, line + 1, font.clone(), color);
-                    if side.lines[line].is_empty() {
+                    // An unchanged line in a single column is drawn once.
+                    if side.lines[line].is_empty() || self.unified && salt == 0 && new.is_some() {
                         continue;
                     }
                     let place = Rect::from_min_size(text.min + vec2(LEFT - self.shift, 0.0), vec2(inner, row_h));

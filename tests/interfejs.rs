@@ -4316,13 +4316,85 @@ fn git_commit_push_and_pull() {
     button(&mut h, "Show Git Log");
     git_wait(&mut h, "history", 6, |h| h.query_by_label("nine").is_some());
     shot(&mut h, "git-history");
-    h.get_by_label("nine").click();
+    h.get_by_label("nine").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Show Whole Commit").click();
     git_wait(&mut h, "changes in the commit", 6, |h| {
         matches!(&h.state().git.view, git_ui::View::Text { lines, .. } if lines.iter().any(|l| l == "+static int counter = 9;"))
     });
     shot(&mut h, "git-changes");
     button(&mut h, "Back");
     assert!(h.query_by_label("nine").is_some());
+}
+
+/// The commits, the files and the differences stand next to each other, and the lines between them can be dragged.
+#[test]
+fn git_history_is_divided_into_parts() {
+    use controller_code_studio::{git, git_ui::Act};
+    use egui::accesskit::Role;
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    std::fs::write(p.join("main/main.c"), MAIN.replace("counter = 0", "counter = 5")).unwrap();
+    std::fs::write(p.join("main/led.h"), "void led_set(int state);\n").unwrap();
+    git::commit(&p, "five", &["main/main.c".to_owned(), "main/led.h".to_owned()].into(), &Default::default()).unwrap();
+    git::run(&p, &["mv", "main/main.c", "main/start.c"]).unwrap();
+    git::run(&p, &["commit", "-q", "-m", "renamed"]).unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().git(Act::Log, &p);
+    git_wait(&mut h, "history", 6, |h| h.query_by_label("five").is_some());
+    h.get_by_label("five").click();
+    git_wait(&mut h, "files", 6, |h| h.query_by_label("M  led.h").is_some());
+    h.get_by_label("M  main.c").click();
+    git_wait(&mut h, "differences", 6, |h| h.query_by_label("static int counter = 5;").is_some());
+    shot(&mut h, "git-history-parts");
+    // In a single column the deleted line is above the added one.
+    let lines = |h: &H| ["static int counter = 0;", "static int counter = 5;"].map(|l| h.get_by_label(l).rect());
+    let [old, new] = lines(&h);
+    assert!(old.left() == new.left() && old.bottom() <= new.top() + 1.0, "{old:?} {new:?}");
+
+    // The dividers are between the parts, at the height of the commits.
+    let bars = |h: &H| {
+        // Without the edge of the file tree, which is to the left of the commits.
+        let row = h.get_by_label("five").rect();
+        let bars = h.get_all_by_role(Role::Splitter).map(|s| s.rect()).filter(|r| r.y_range().contains(row.center().y) && r.left() > row.left());
+        let mut x: Vec<f32> = bars.map(|r| r.center().x).collect();
+        x.sort_by(f32::total_cmp);
+        x
+    };
+    let before = bars(&h);
+    assert_eq!(before.len(), 2, "{before:?}");
+    let y = h.get_by_label("five").rect().center().y;
+    drag(&mut h, egui::pos2(before[1], y), egui::pos2(before[1] + 60.0, y));
+    let after = bars(&h);
+    assert!((after[1] - before[1] - 60.0).abs() < 2.0 && after[0] == before[0], "{before:?} {after:?}");
+    drag(&mut h, egui::pos2(before[0], y), egui::pos2(before[0] - 90.0, y));
+    assert!((bars(&h)[0] - before[0] + 90.0).abs() < 2.0);
+    shot(&mut h, "git-history-parts-moved");
+
+    h.state_mut().git.sizes.unified = false;
+    h.run_steps(3);
+    let [old, new] = lines(&h);
+    assert!(old.top() == new.top() && old.right() < new.left(), "{old:?} {new:?}");
+    shot(&mut h, "git-history-side-by-side");
+    h.state_mut().git.sizes.unified = true;
+    h.set_size(controller_code_studio::ui::MIN_WINDOW_SIZE.into());
+    h.run_steps(5);
+    shot(&mut h, "git-history-small");
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    h.run_steps(5);
+
+    // The history of a file goes back beyond its rename and has no file list.
+    h.state_mut().git(Act::History, &p.join("main/start.c"));
+    git_wait(&mut h, "file history", 6, |h| h.query_by_label("Differences: 0").is_some());
+    assert_eq!(bars(&h).len(), 1);
+    h.get_by_label("five").click();
+    git_wait(&mut h, "old name", 6, |h| h.query_by_label("static int counter = 5;").is_some());
+    shot(&mut h, "git-history-file");
+    h.get_by_label("beginning").click();
+    git_wait(&mut h, "first commit", 6, |h| h.query_by_label("static int counter = 0;").is_some());
+    assert!(h.query_by_label("static int counter = 5;").is_none());
 }
 
 #[test]

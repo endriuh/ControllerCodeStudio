@@ -25,6 +25,7 @@ pub mod idf;
 pub mod import;
 pub mod instance;
 pub mod launcher;
+mod log_view;
 pub mod lsp;
 pub mod memory;
 pub mod mi;

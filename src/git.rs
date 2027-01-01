@@ -50,10 +50,14 @@ impl Change {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Commit {
     pub hash: String,
     pub short: String,
+    /// The short hash of the first parent; empty for the first commit.
+    pub parent: String,
+    /// The same moment as `date`, in seconds since 1970.
+    pub time: i64,
     pub author: String,
     pub date: String,
     pub refs: String,
@@ -229,13 +233,22 @@ pub fn changes(root: &Path) -> Result<Vec<Change>, String> {
 }
 
 fn commits(root: &Path, args: &[&str]) -> Result<Vec<Commit>, String> {
-    let base = ["log", "-z", "--no-show-signature", "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%D%x1f%s", "--date=format:%Y-%m-%d %H:%M"];
+    let base = ["log", "-z", "--no-show-signature", "--format=%H%x1f%h%x1f%p%x1f%at%x1f%an%x1f%ad%x1f%D%x1f%s", "--date=format:%Y-%m-%d %H:%M"];
     let text = run(root, &[&base, args].concat())?;
     Ok(text
         .split('\0')
         .filter_map(|c| {
             let mut f = c.split('\x1f').map(str::to_owned);
-            Some(Commit { hash: f.next()?, short: f.next()?, author: f.next()?, date: f.next()?, refs: f.next()?, subject: f.next()? })
+            Some(Commit {
+                hash: f.next()?,
+                short: f.next()?,
+                parent: f.next()?.split(' ').next().unwrap_or_default().to_owned(),
+                time: f.next()?.parse().unwrap_or(0),
+                author: f.next()?,
+                date: f.next()?,
+                refs: f.next()?,
+                subject: f.next()?,
+            })
         })
         .collect())
 }
@@ -248,6 +261,38 @@ pub fn log(root: &Path, path: &Path) -> Result<Vec<Commit>, String> {
     }
     // `--follow` also shows the history from before a rename, but works for a single file only.
     if path.is_dir() { commits(root, &[MAX_COMMITS, "--", &pathspec(&rel)]) } else { commits(root, &[MAX_COMMITS, "--follow", "--", &rel]) }
+}
+
+/// The name of a file before and after every commit of its history, because it may have been renamed.
+pub fn names(root: &Path, path: &Path, commits: &[Commit]) -> Result<Vec<(String, String)>, String> {
+    let rel = relative(root, path);
+    let args = ["log", "-z", "--no-show-signature", "--no-ext-diff", "--name-status", "--format=%x1e%H", MAX_COMMITS, "--follow", "--", &rel];
+    let text = run(root, &args)?;
+    let mut renamed: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut hash = "";
+    let mut parts = text.split('\0');
+    while let Some(part) = parts.next() {
+        let part = part.trim_start_matches('\n');
+        if let Some(h) = part.strip_prefix('\x1e') {
+            hash = h.trim_end();
+        } else if part.starts_with(['R', 'C']) {
+            if let (Some(old), Some(new)) = (parts.next(), parts.next()) {
+                renamed.insert(hash, (old, new));
+            }
+        } else {
+            parts.next();
+        }
+    }
+    // From the newest commit back; Git does not list the files of merges.
+    let mut now = rel.as_str();
+    Ok(commits
+        .iter()
+        .map(|c| {
+            let (old, new) = renamed.get(c.hash.as_str()).copied().unwrap_or((now, now));
+            now = old;
+            (old.to_owned(), new.to_owned())
+        })
+        .collect())
 }
 
 fn state(dir: &Path) -> Option<&'static str> {
@@ -376,7 +421,12 @@ pub fn revision(root: &Path, path: &Path) -> Result<String, String> {
 
 /// The file text from the last commit for comparison with the editor; `None` when it is not there.
 pub fn base(root: &Path, path: &Path) -> Option<String> {
-    let text = run(root, &["cat-file", "blob", &format!("HEAD:{}", relative(root, path))]).ok()?;
+    blob(root, "HEAD", &relative(root, path))
+}
+
+/// The text of a file from the commit `rev`; `None` when it is not there.
+fn blob(root: &Path, rev: &str, file: &str) -> Option<String> {
+    let text = run(root, &["cat-file", "blob", &format!("{rev}:{file}")]).ok()?;
     Some(if text.contains('\r') { text.replace("\r\n", "\n") } else { text })
 }
 
@@ -401,6 +451,25 @@ pub fn sides(root: &Path, path: &Path) -> Result<(String, String), String> {
         return Err(tr!("git.too_long").into());
     }
     Ok((old, String::from_utf8_lossy(&data).replace("\r\n", "\n")))
+}
+
+/// The text of a file before and after a commit; a side without the file is empty. `old` is its name from before the commit.
+pub fn commit_sides(root: &Path, hash: &str, old: &str, new: &str) -> Result<(String, String), String> {
+    let hash = value(hash)?;
+    let sides = (blob(root, &format!("{hash}^"), old), blob(root, hash, new));
+    if sides == (None, None) {
+        // A submodule: Git describes its change with commit hashes.
+        let args = ["show", "--no-ext-diff", "--no-show-signature", "--first-parent", "-m", "--format=", hash, "--", &pathspec(new)];
+        return run(root, &args).map(|t| (String::new(), shorten(t)));
+    }
+    let (old, new) = (sides.0.unwrap_or_default(), sides.1.unwrap_or_default());
+    if old.contains('\0') || new.contains('\0') {
+        return Err(tr!("git.binary").into());
+    }
+    if old.len().max(new.len()) > MAX_TEXT {
+        return Err(tr!("git.too_long").into());
+    }
+    Ok((old, new))
 }
 
 /// Files changed by every given commit; for a merge, compared with its first parent.

@@ -3,7 +3,8 @@
 use crate::cmake::List;
 use crate::app::{App, Msg, Pick, TaskKind};
 use crate::icons::Icon;
-use crate::idf;
+use crate::esp8266;
+use crate::idf::{self, Family};
 use crate::import;
 use crate::lang;
 use crate::launcher::{self, Package, Place};
@@ -65,18 +66,23 @@ pub struct NewProject {
     pub source: Source,
     pub target: String,
     pub idf: Option<PathBuf>,
+    pub family: Family,
+    /// An index in [`esp8266::BOARDS`].
+    pub board: usize,
     pub filter: String,
     pub error: Option<String>,
 }
 
 impl NewProject {
-    pub fn new(app: &App) -> Self {
+    pub fn new(app: &App, family: Family) -> Self {
         Self {
             name: tr!("new_project.default_name").into(),
             parent: app.settings.projects_dir.display().to_string(),
             source: Source::TemplateC,
-            target: "esp32".into(),
-            idf: app.default_installation().map(|i| i.path.clone()),
+            target: family.target().into(),
+            idf: app.default_installation(family).map(|i| i.path.clone()),
+            family,
+            board: 0,
             filter: String::new(),
             error: None,
         }
@@ -90,6 +96,8 @@ pub struct Import {
     pub parent: String,
     pub target: String,
     pub idf: Option<PathBuf>,
+    /// The chip has just been recognized, so the SDK has to be matched to it.
+    pub choose_sdk: bool,
     /// The directory `plan` concerns.
     pub scanned: Option<PathBuf>,
     pub plan: Option<Result<import::Plan, String>>,
@@ -112,6 +120,7 @@ pub enum SettingsPage {
     Warnings,
     Shortcuts,
     Esp,
+    Esp8266,
 }
 
 impl SettingsPage {
@@ -127,7 +136,8 @@ impl SettingsPage {
             Self::Style => tr!("settings.style"),
             Self::Warnings => tr!("settings.warnings"),
             Self::Shortcuts => tr!("settings.shortcuts"),
-            Self::Esp => crate::recent::PLATFORM,
+            Self::Esp => Family::Esp32.name(),
+            Self::Esp8266 => Family::Esp8266.name(),
         }
     }
 
@@ -150,7 +160,7 @@ impl SettingsPage {
             Self::Style => Settings { style: d.style, ..s },
             Self::Warnings => Settings { warnings: d.warnings, ..s },
             Self::Shortcuts => Settings { shortcuts: d.shortcuts, ..s },
-            Self::Esp => s,
+            Self::Esp | Self::Esp8266 => s,
         }
     }
 }
@@ -166,6 +176,7 @@ pub struct SettingsWindow {
     pub dark_colors: bool,
     pub capture: Capture,
     pub idf: IdfManager,
+    pub esp8266: IdfManager,
 }
 
 impl SettingsWindow {
@@ -177,11 +188,18 @@ impl SettingsWindow {
             dark_colors: app.settings.dark,
             capture: Capture::default(),
             idf: IdfManager::default(),
+            esp8266: IdfManager::new(Family::Esp8266),
         }
+    }
+
+    /// The SDK versions on the open page.
+    pub fn manager(&mut self) -> &mut IdfManager {
+        if self.page == SettingsPage::Esp8266 { &mut self.esp8266 } else { &mut self.idf }
     }
 }
 
 pub struct IdfManager {
+    pub family: Family,
     pub root: String,
     pub version: Option<String>,
     pub targets: Vec<String>,
@@ -190,8 +208,19 @@ pub struct IdfManager {
 
 impl Default for IdfManager {
     fn default() -> Self {
+        Self::new(Family::Esp32)
+    }
+}
+
+impl IdfManager {
+    pub fn new(family: Family) -> Self {
+        let root = match family {
+            Family::Esp32 => idf::default_root(),
+            Family::Esp8266 => esp8266::default_root(),
+        };
         Self {
-            root: idf::default_root().display().to_string(),
+            family,
+            root: root.display().to_string(),
             version: None,
             targets: vec![],
             show_old: false,
@@ -375,10 +404,10 @@ fn confirm(ui: &mut Ui, head: &str, msg: &str, ok: &str, color: egui::Color32) -
 fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     ui.set_width(640.0);
     title(ui, tr!("new_project.title"));
-    if app.installs.is_empty() {
-        return no_idf(app, ui, Dialog::NewProject(n));
+    if app.default_installation(n.family).is_none() {
+        return no_idf(app, ui, n.family, Dialog::NewProject(n));
     }
-    let idf_path = valid_idf(app, &mut n.idf);
+    let idf_path = valid_idf(app, &mut n.idf, n.family);
     Grid::new("new-project").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         let l = ui.label(tr!("common.name"));
         ui.add(TextEdit::singleline(&mut n.name).desired_width(320.0)).labelled_by(l.id);
@@ -391,13 +420,29 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
             }
         });
         ui.end_row();
-        idf_and_target(app, ui, &mut n.idf, &mut n.target);
+        idf_and_target(app, ui, &mut n.idf, &mut n.target, Some(n.family));
+        if n.family == Family::Esp8266 {
+            let l = ui.label(tr!("esp8266.board"));
+            let shown = |b: &esp8266::Board| format!("{} · {} MB", b.name, b.flash_mb);
+            ComboBox::from_id_salt("board")
+                .selected_text(shown(&esp8266::BOARDS[n.board]))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for (i, b) in esp8266::BOARDS.iter().enumerate() {
+                        ui.selectable_value(&mut n.board, i, shown(b));
+                    }
+                })
+                .response
+                .labelled_by(l.id)
+                .on_hover_text(tr!("esp8266.board_hint"));
+            ui.end_row();
+        }
         ui.label(tr!("new_project.start"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut n.source, Source::TemplateC, tr!("new_project.empty_c"));
             ui.selectable_value(&mut n.source, Source::TemplateCpp, tr!("new_project.empty_cpp"));
             let ex = matches!(n.source, Source::Example(_));
-            if ui.selectable_label(ex, tr!("new_project.example")).clicked() && !ex {
+            if ui.selectable_label(ex, if n.family == Family::Esp8266 { tr!("esp8266.example") } else { tr!("new_project.example") }).clicked() && !ex {
                 n.source = Source::Example(PathBuf::from("get-started/hello_world"));
             }
         });
@@ -440,7 +485,13 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     match buttons(ui, tr!("new_project.create"), !n.name.is_empty()) {
         Some(true) => {
             let parent = PathBuf::from(n.parent.trim());
-            match project::create(&idf_path, &n.source, &parent, n.name.trim(), &n.target) {
+            let created = project::create(&idf_path, &n.source, &parent, n.name.trim(), &n.target).and_then(|p| {
+                if n.family == Family::Esp8266 {
+                    esp8266::set_flash(p.dir(), esp8266::BOARDS[n.board].flash_mb).map_err(|e| tr!("project.create_failed", error = e))?;
+                }
+                Ok(p)
+            });
+            match created {
                 Ok(p) => {
                     app.set_project(p, true);
                     Next::Close
@@ -456,13 +507,14 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     }
 }
 
-fn no_idf(app: &mut App, ui: &mut Ui, dialog: Dialog) -> Next {
-    ui.label(tr!("new_project.needs_idf"));
+fn no_idf(app: &mut App, ui: &mut Ui, family: Family, dialog: Dialog) -> Next {
+    let old = family == Family::Esp8266;
+    ui.label(if old { tr!("esp8266.needs_sdk") } else { tr!("new_project.needs_idf") });
     ui.add_space(8.0);
     let mut next = Next::Keep(dialog);
     ui.horizontal(|ui| {
-        if ui.button(tr!("new_project.get_idf")).clicked() {
-            app.idf_dialog();
+        if ui.button(if old { tr!("esp8266.get_sdk") } else { tr!("new_project.get_idf") }).clicked() {
+            app.sdk_dialog(family);
         }
         if ui.button(tr!("common.cancel")).clicked() {
             next = Next::Close;
@@ -472,24 +524,34 @@ fn no_idf(app: &mut App, ui: &mut Ui, dialog: Dialog) -> Next {
 }
 
 /// The selected installation, and when there is none, the default one.
-fn valid_idf(app: &App, idf: &mut Option<PathBuf>) -> PathBuf {
+fn valid_idf(app: &App, idf: &mut Option<PathBuf>, family: Family) -> PathBuf {
     if idf.as_ref().is_none_or(|p| !app.installs.iter().any(|i| i.path == *p)) {
-        *idf = app.default_installation().map(|i| i.path.clone());
+        *idf = app.default_installation(family).or(app.installs.first()).map(|i| i.path.clone());
     }
     idf.clone().unwrap_or_default()
 }
 
-/// Grid rows with the choice of the ESP-IDF version and the chip.
-fn idf_and_target(app: &App, ui: &mut Ui, idf: &mut Option<PathBuf>, target: &mut String) {
-    let path = idf.clone().unwrap_or_default();
-    ui.label("ESP-IDF");
-    let name = app.installs.iter().find(|i| i.path == path).map(|i| i.name.clone()).unwrap_or_default();
+/// The name of an installation in a list with SDKs of various families.
+fn sdk_label(i: &idf::Installation) -> String {
+    format!("{} {}", i.family().sdk_name(), i.name)
+}
+
+/// Grid rows with the choice of the SDK version and the chip. Without `family` the SDKs of all families are in the list.
+fn idf_and_target(app: &App, ui: &mut Ui, idf: &mut Option<PathBuf>, target: &mut String, family: Option<Family>) {
+    ui.label(family.map_or("SDK", Family::sdk_name));
+    let label = |i: &idf::Installation| if family.is_some() { i.name.clone() } else { sdk_label(i) };
+    let name = app.installs.iter().find(|i| Some(&i.path) == idf.as_ref()).map(label).unwrap_or_default();
     ComboBox::from_id_salt("idf").selected_text(name).show_ui(ui, |ui| {
-        for i in &app.installs {
-            ui.selectable_value(idf, Some(i.path.clone()), &i.name).on_hover_text(i.path.display().to_string());
+        for i in app.installs.iter().filter(|i| family.is_none_or(|f| i.family() == f)) {
+            ui.selectable_value(idf, Some(i.path.clone()), label(i)).on_hover_text(i.path.display().to_string());
         }
     });
     ui.end_row();
+    let path = idf.clone().unwrap_or_default();
+    // A chip from another family cannot be built with this SDK.
+    if Family::of_target(target) != Family::of_sdk(&path) {
+        *target = Family::of_sdk(&path).target().into();
+    }
     ui.label(tr!("common.chip"));
     ComboBox::from_id_salt("target").selected_text(idf::target_label(target)).show_ui(ui, |ui| {
         for (t, preview) in idf::targets(&path) {
@@ -504,9 +566,17 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
     ui.set_width(640.0);
     title(ui, tr!("import.title"));
     if app.installs.is_empty() {
-        return no_idf(app, ui, Dialog::Import(n));
+        return no_idf(app, ui, Family::Esp32, Dialog::Import(n));
     }
-    let idf_path = valid_idf(app, &mut n.idf);
+    if std::mem::take(&mut n.choose_sdk) {
+        let family = Family::of_target(&n.target);
+        if let Some(i) = app.default_installation(family)
+            && n.idf.as_ref().is_none_or(|p| Family::of_sdk(p) != family)
+        {
+            n.idf = Some(i.path.clone());
+        }
+    }
+    let idf_path = valid_idf(app, &mut n.idf, Family::Esp32);
     ui.label(tr!("import.intro"));
     ui.add_space(8.0);
     let mut typing = false;
@@ -533,7 +603,7 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
                 }
             });
             ui.end_row();
-            idf_and_target(app, ui, &mut n.idf, &mut n.target);
+            idf_and_target(app, ui, &mut n.idf, &mut n.target, None);
         });
     });
     // A typed path is checked only after leaving the field.
@@ -550,6 +620,9 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
     match &n.plan {
         Some(Ok(p)) if fresh => {
             ui.label(tr!("import.recognized", origin = p.origin, count = p.files.len()));
+            if Family::of_target(&p.target) == Family::Esp8266 && app.default_installation(Family::Esp8266).is_none() {
+                Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("esp8266.import_needs_sdk"));
+            }
             ScrollArea::vertical().max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
                 for w in &p.warnings {
                     ui.horizontal(|ui| {
@@ -593,23 +666,23 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
 
 fn idf_manager(app: &mut App, ui: &mut Ui, mut m: IdfManager) -> Next {
     ui.set_width(700.0);
-    title(ui, tr!("versions.title"));
+    title(ui, if m.family == Family::Esp8266 { tr!("esp8266.title") } else { tr!("versions.title") });
     let started = idf_page(app, ui, &mut m);
     ui.add_space(8.0);
     if ui.button(tr!("common.close")).clicked() || started { Next::Close } else { Next::Keep(Dialog::Idf(m)) }
 }
 
-/// Installed ESP-IDF versions and downloading new ones; `true` when an installation or a repair has started.
+/// Installed SDK versions and downloading new ones; `true` when an installation or a repair has started.
 fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     ui.label(pages::group_title(tr!("versions.installed")));
-    let default = app.default_installation().map(|i| i.path.clone());
+    let default = app.default_installation(m.family).map(|i| i.path.clone());
     let mut fix = None;
     let mut choose = None;
     let mut forget = None;
-    if app.installs.is_empty() {
+    if default.is_none() {
         ui.weak(tr!("versions.none"));
     }
-    for i in &app.installs {
+    for i in app.family_installs(m.family) {
         ui.horizontal_wrapped(|ui| {
             if ui.radio(default.as_ref() == Some(&i.path), &i.name).on_hover_text(tr!("versions.default_hint")).clicked() {
                 choose = Some(i.path.clone());
@@ -621,6 +694,11 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
             if i.is_managed() && app.eim.is_some() && ui.small_button(tr!("versions.repair")).on_hover_text(tr!("versions.repair_hint")).clicked() {
                 fix = Some(i.path.clone());
             }
+            if let Some(root) = esp8266::own_root(&i.path)
+                && ui.add_enabled(!app.task_running(), Button::new(tr!("versions.repair")).small()).on_hover_text(tr!("esp8266.repair_hint")).clicked()
+            {
+                fix = Some(root.to_owned());
+            }
             if let Some(r) = app.settings.idf_roots.iter().position(|r| i.path.starts_with(r))
                 && ui.small_button(tr!("versions.forget")).on_hover_text(tr!("versions.forget_hint")).clicked()
             {
@@ -629,10 +707,28 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
         });
     }
     ui.add_space(4.0);
-    if ui.add(Icon::OPEN.button(tr!("versions.locate"))).clicked() {
+    let locate = if m.family == Family::Esp8266 { tr!("esp8266.locate") } else { tr!("versions.locate") };
+    if ui.add(Icon::OPEN.button(locate)).clicked() {
         app.pick(Pick::EspressifRoot, &idf::default_root());
     }
     ui.separator();
+    if m.family == Family::Esp8266 {
+        let install = esp8266_download(app, ui, m);
+        if let Some(p) = choose {
+            app.settings.default_esp8266 = Some(p);
+            app.save_settings();
+        }
+        if let Some(i) = forget {
+            app.settings.idf_roots.remove(i);
+            app.save_settings();
+            app.rescan();
+        }
+        let root = fix.or_else(|| install.then(|| PathBuf::from(m.root.trim())));
+        if let Some(r) = &root {
+            app.esp8266_install(r);
+        }
+        return root.is_some();
+    }
     ui.label(pages::group_title(tr!("versions.download_title")));
     let mut install = false;
     let mut retry = false;
@@ -752,18 +848,52 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     false
 }
 
+/// Downloading ESP8266_RTOS_SDK; `true` after “Install” is clicked.
+fn esp8266_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
+    ui.label(pages::group_title(tr!("esp8266.download_title")));
+    ui.label(tr!("esp8266.about"));
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let l = ui.label(tr!("common.folder"));
+        ui.add(TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
+        if ui.button(tr!("common.choose")).clicked() {
+            app.pick(Pick::InstallRoot, Path::new(&m.root));
+        }
+    });
+    let root = Path::new(m.root.trim());
+    if app.family_installs(Family::Esp8266).any(|i| i.is_finished() && esp8266::own_root(&i.path) == Some(root)) {
+        Icon::CHECK.label(ui, ui.visuals().strong_text_color(), RichText::new(tr!("versions.is_installed")).strong());
+        return false;
+    }
+    let ok = idf::install_root_ok(root);
+    if ok {
+        ui.weak(tr!("esp8266.size"));
+    } else {
+        Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("esp8266.bad_folder"));
+    }
+    ui.add_enabled(ok && !app.task_running(), Icon::DOWNLOAD.button(tr!("versions.install"))).clicked()
+}
+
 fn missing_toolchain(app: &mut App, ui: &mut Ui) -> Next {
     let target = app.project.as_ref().map(|p| p.target.clone()).unwrap_or_default();
-    let text = tr!("repair.toolchain_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""), target = idf::target_label(&target));
+    let text = if app.family() == Family::Esp8266 {
+        tr!("esp8266.no_toolchain").to_owned()
+    } else {
+        tr!("repair.toolchain_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""), target = idf::target_label(&target))
+    };
     repair(app, ui, Dialog::MissingToolchain, tr!("repair.toolchain_title"), &text, tr!("repair.toolchain_button"))
 }
 
 fn broken_python(app: &mut App, ui: &mut Ui) -> Next {
-    let text = tr!("repair.python_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""));
+    let text = if app.family() == Family::Esp8266 {
+        tr!("esp8266.no_python_env").to_owned()
+    } else {
+        tr!("repair.python_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""))
+    };
     repair(app, ui, Dialog::BrokenPython, tr!("repair.python_title"), &text, tr!("repair.python_button"))
 }
 
-/// The window of an installation fault that `eim fix` removes.
+/// The window of an installation fault that `eim fix` or the ESP8266 installer removes.
 fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fix: &str) -> Next {
     ui.set_width(480.0);
     title(ui, name);
@@ -772,14 +902,21 @@ fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fi
     ui.add_space(10.0);
     let mut next = Next::Keep(dialog);
     ui.horizontal(|ui| {
-        if let Some(i) = inst.filter(|i| i.is_managed() && app.eim.is_some())
+        if let Some(root) = inst.as_ref().and_then(|i| esp8266::own_root(&i.path))
+            && ui.button(tr!("versions.repair")).clicked()
+        {
+            app.esp8266_install(root);
+            next = Next::Close;
+        }
+        if let Some(i) = inst.as_ref().filter(|i| i.is_managed() && app.eim.is_some())
             && ui.button(fix).clicked()
         {
             app.eim_fix(&i.path);
             next = Next::Close;
         }
-        if ui.button(tr!("repair.versions")).clicked() {
-            app.idf_dialog();
+        let versions = if app.family() == Family::Esp8266 { tr!("esp8266.versions") } else { tr!("repair.versions") };
+        if ui.button(versions).clicked() {
+            app.sdk_dialog(app.family());
         }
         if ui.button(tr!("common.cancel")).clicked() {
             next = Next::Close;
@@ -861,6 +998,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 }
                 button(ui, SettingsPage::Shortcuts);
                 button(ui, SettingsPage::Esp);
+                button(ui, SettingsPage::Esp8266);
                 if editor {
                     w.editor_open = !w.editor_open;
                     if w.editor_open && !w.page.in_editor() {
@@ -887,8 +1025,8 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 SettingsPage::Style => pages::style(ui, &mut w.options, crate::style::project_file(&app.dir()).as_deref()),
                 SettingsPage::Warnings => pages::warnings(ui, &mut w.options),
                 SettingsPage::Shortcuts => {}
-                SettingsPage::Esp => {
-                    let started = idf_page(app, ui, &mut w.idf);
+                SettingsPage::Esp | SettingsPage::Esp8266 => {
+                    let started = idf_page(app, ui, w.manager());
                     // The window makes way for the console, but not at the cost of unsaved changes.
                     done |= started && with_options(&app.settings, &w.options) == app.settings;
                 }
@@ -976,8 +1114,8 @@ fn general_page(app: &mut App, ui: &mut Ui, s: &mut Settings) {
 
 /// The page header with a button that restores the default values of this page only.
 fn page_header(ui: &mut Ui, page: SettingsPage, s: &mut Settings) {
-    // The ESP32 page manages versions and has no default values.
-    if page == SettingsPage::Esp {
+    // These pages manage versions and have no default values.
+    if matches!(page, SettingsPage::Esp | SettingsPage::Esp8266) {
         return;
     }
     ui.horizontal(|ui| {
@@ -1027,33 +1165,38 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
         let l = ui.label(tr!("project_settings.name"));
         ui.text_edit_singleline(&mut p.name).labelled_by(l.id);
         ui.end_row();
-        ui.label("ESP-IDF");
+        let family = p.family();
+        ui.label(family.sdk_name());
         let label = match &p.idf_path {
             None => tr!("common.default").to_owned(),
             Some(x) => app.installs.iter().find(|i| i.path == *x).map_or_else(|| tr!("project_settings.idf_missing", path = x.display()), |i| i.name.clone()),
         };
         ComboBox::from_id_salt("project-idf").selected_text(label).show_ui(ui, |ui| {
             ui.selectable_value(&mut p.idf_path, None, tr!("common.default"));
-            for i in &app.installs {
+            for i in app.family_installs(family) {
                 ui.selectable_value(&mut p.idf_path, Some(i.path.clone()), &i.name);
             }
         });
         ui.end_row();
-        for (label, v) in [(tr!("project_settings.flash_baud"), &mut p.flash_baud), (tr!("project_settings.monitor_baud"), &mut p.monitor_baud)] {
+        for (label, v, monitor) in [(tr!("project_settings.flash_baud"), &mut p.flash_baud, false), (tr!("project_settings.monitor_baud"), &mut p.monitor_baud, true)] {
             ui.label(label);
             ComboBox::from_id_salt(label)
                 .selected_text(if *v == 0 { tr!("project_settings.default_baud").into() } else { v.to_string() })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(v, 0, tr!("project_settings.default_baud"));
-                    for b in [9600, 74_880, 115_200, 230_400, 460_800, 921_600, 1_500_000, 2_000_000] {
-                        ui.selectable_value(v, b, b.to_string());
+                    for b in [9600, 57_600, 74_880, 115_200, 230_400, 460_800, 921_600, 1_500_000, 2_000_000] {
+                        if family == Family::Esp32 || !monitor || esp8266::MONITOR_BAUDS.contains(&b) {
+                            ui.selectable_value(v, b, b.to_string());
+                        }
                     }
                 });
             ui.end_row();
         }
-        ui.label(tr!("debug.link"));
-        crate::debug_ui::link_combo(ui, app.env.as_ref(), &p.target, &mut p.debug);
-        ui.end_row();
+        if app.can_debug() {
+            ui.label(tr!("debug.link"));
+            crate::debug_ui::link_combo(ui, app.env.as_ref(), &p.target, &mut p.debug);
+            ui.end_row();
+        }
         ui.label(tr!("project_settings.mode"));
         ui.horizontal(|ui| {
             // Without the option in the project `sdkconfig` applies, and in a new project that is Debug.
@@ -1241,6 +1384,12 @@ fn run_prompt(app: &mut App, what: &Prompt, name: &str) -> Result<(), String> {
             let dir = app.dir().join("components");
             std::fs::create_dir_all(&dir).map_err(io)?;
             app.expanded.insert(dir);
+            if app.family() == Family::Esp8266 {
+                let file = esp8266::create_component(&app.dir().join("components"), name)?;
+                app.tree_cache.clear();
+                app.open_file(&file);
+                return Ok(());
+            }
             app.idf(TaskKind::Other, tr!("file.new_component"), &["create-component", "-C", "components", name]);
         }
     }

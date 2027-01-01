@@ -2,6 +2,7 @@
 
 use crate::code::{self, Scope};
 use crate::highlight::{self, Lang};
+use crate::idf::Family;
 use crate::style::CodeStyle;
 use std::ops::Range;
 
@@ -123,22 +124,77 @@ const ALL: &[Snippet] = &[
     ),
 ];
 
+/// Templates for ESP8266_RTOS_SDK, which has older drivers, in place of those with the same shortcut from [`ALL`].
+const ESP8266: &[Snippet] = &[
+    snippet(
+        "i2c", Scope::File, &["\"driver/i2c.h\""],
+        "static void ${1:sensor_init}(void) {\n\
+         \ti2c_config_t config = {};\n\tconfig.mode = I2C_MODE_MASTER;\n\
+         \tconfig.sda_io_num = ${2:GPIO_NUM_4};\n\tconfig.sda_pullup_en = GPIO_PULLUP_ENABLE;\n\
+         \tconfig.scl_io_num = ${3:GPIO_NUM_5};\n\tconfig.scl_pullup_en = GPIO_PULLUP_ENABLE;\n\
+         \tconfig.clk_stretch_tick = 300;\n\
+         \tESP_ERROR_CHECK(i2c_driver_install(I2C_NUM_0, config.mode));\n\
+         \tESP_ERROR_CHECK(i2c_param_config(I2C_NUM_0, &config));$0\n}",
+    ),
+    snippet(
+        "i2c", Scope::Function, &["\"driver/i2c.h\"", TASK],
+        "// Write the register address, then read its value.\n\
+         const uint8_t ${1:reg} = ${2:0x00};\nuint8_t ${3:data}[${4:1}];\n\
+         i2c_cmd_handle_t ${5:cmd} = i2c_cmd_link_create();\n\
+         i2c_master_start($5);\n\
+         i2c_master_write_byte($5, (${6:0x3C} << 1) | I2C_MASTER_WRITE, true);\n\
+         i2c_master_write_byte($5, $1, true);\n\
+         i2c_master_start($5);\n\
+         i2c_master_write_byte($5, ($6 << 1) | I2C_MASTER_READ, true);\n\
+         i2c_master_read($5, $3, sizeof($3), I2C_MASTER_LAST_NACK);\n\
+         i2c_master_stop($5);\n\
+         ESP_ERROR_CHECK(i2c_master_cmd_begin(I2C_NUM_0, $5, pdMS_TO_TICKS(100)));\n\
+         i2c_cmd_link_delete($5);$0",
+    ),
+    snippet(
+        "wifi", Scope::File, &["<string.h>", "\"esp_event.h\"", "\"esp_netif.h\"", "\"esp_wifi.h\""],
+        "static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {\n\
+         \tif (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {\n\
+         \t\tesp_wifi_connect();\n\t}\n\
+         \tif (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {\n\t\t// Connected to the network.\n\t\t$0\n\t}\n}\n\n\
+         // Initialize NVS first: Wi-Fi keeps its data there.\n\
+         static void ${3:wifi_start}(void) {\n\
+         \tESP_ERROR_CHECK(esp_netif_init());\n\tESP_ERROR_CHECK(esp_event_loop_create_default());\n\n\
+         \tconst wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();\n\
+         \tESP_ERROR_CHECK(esp_wifi_init(&init_config));\n\
+         \tESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));\n\
+         \tESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));\n\n\
+         \twifi_config_t wifi_config = {};\n\
+         \tstrlcpy((char *)wifi_config.sta.ssid, \"${1:ssid}\", sizeof(wifi_config.sta.ssid));\n\
+         \tstrlcpy((char *)wifi_config.sta.password, \"${2:password}\", sizeof(wifi_config.sta.password));\n\
+         \tESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));\n\
+         \tESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));\n\
+         \tESP_ERROR_CHECK(esp_wifi_start());\n}",
+    ),
+];
+
+/// All templates of the family in the order of the list.
+fn family_templates(family: Family) -> impl Iterator<Item = &'static Snippet> {
+    let own = if family == Family::Esp8266 { ESP8266 } else { &[] };
+    ALL.iter().map(move |s| own.iter().find(|o| o.key == s.key && o.scope == s.scope).unwrap_or(s))
+}
+
 /// Templates that can be inserted in place of the word ending at `at`: its beginning and the list. The word must be the first one in the
 /// line, so that Tab does not replace ordinary names, e.g. the variable `timer` in an expression.
-pub fn available(text: &str, lang: Lang, at: usize) -> Option<(usize, Vec<&'static Snippet>)> {
+pub fn available(text: &str, lang: Lang, at: usize, family: Family) -> Option<(usize, Vec<&'static Snippet>)> {
     let start = word_start(text, lang, at)?;
     let scope = code::scope(text, lang, start)?;
-    Some((start, ALL.iter().filter(|s| s.scope == scope).collect()))
+    Some((start, family_templates(family).filter(|s| s.scope == scope).collect()))
 }
 
 /// The template whose shortcut stands before `at`.
-pub fn typed(text: &str, lang: Lang, at: usize) -> Option<(usize, &'static Snippet)> {
+pub fn typed(text: &str, lang: Lang, at: usize, family: Family) -> Option<(usize, &'static Snippet)> {
     let word = &text[word_start(text, lang, at)?..at];
     // Without this check every Tab would split the whole file into fragments.
     if !ALL.iter().any(|s| s.key == word) || text[at..].bytes().next().is_some_and(highlight::is_ident) {
         return None;
     }
-    let (start, list) = available(text, lang, at)?;
+    let (start, list) = available(text, lang, at, family)?;
     list.into_iter().find(|s| s.key == word).map(|s| (start, s))
 }
 
@@ -358,16 +414,17 @@ mod tests {
     fn expand(marked: &str, style: &CodeStyle) -> (String, Range<usize>, Option<Session>) {
         let at = marked.find('|').unwrap();
         let mut text = marked.replacen('|', "", 1);
-        let (start, s) = typed(&text, Lang::C, at).unwrap();
+        let (start, s) = typed(&text, Lang::C, at, Family::Esp32).unwrap();
         let (sel, session) = s.insert(&mut text, start..at, style);
         (text, sel, session)
     }
 
     #[test]
     fn every_template_is_complete() {
-        for (i, s) in ALL.iter().enumerate() {
+        assert!(ESP8266.iter().all(|s| ALL.iter().any(|a| (a.key, a.scope) == (s.key, s.scope))));
+        for (list, i, s) in [ALL, ESP8266].into_iter().flat_map(|l| l.iter().enumerate().map(move |(i, s)| (l, i, s))) {
             assert!(!s.title().is_empty() && !s.title().starts_with("snippets."), "{}", s.key);
-            assert!(ALL[..i].iter().all(|o| (o.key, o.scope) != (s.key, s.scope)), "{}", s.key);
+            assert!(list[..i].iter().all(|o| (o.key, o.scope) != (s.key, s.scope)), "{}", s.key);
             let (text, stops) = s.render(&CodeStyle::default(), "");
             assert!(!text.contains(['$', '^', '\t']), "{text}");
             assert_eq!(stops.iter().filter(|s| s.number == 0).count(), 1, "{}", s.key);
@@ -386,7 +443,7 @@ mod tests {
     fn shortcut_works_only_at_the_start_of_a_statement() {
         let key = |marked: &str| {
             let at = marked.find('|').unwrap();
-            typed(&marked.replacen('|', "", 1), Lang::C, at).map(|(_, s)| (s.key, s.scope))
+            typed(&marked.replacen('|', "", 1), Lang::C, at, Family::Esp32).map(|(_, s)| (s.key, s.scope))
         };
         assert_eq!(key("task|"), Some(("task", Scope::File)));
         assert_eq!(key("void f(void)\n{\n    task|\n}\n"), Some(("task", Scope::Function)));
@@ -394,7 +451,7 @@ mod tests {
         for t in ["for|", "x = task|", "void f() { g(\n    timer|); }", "// a\n/* b\ntask| */", "task|s", "tas|", "|", "enum {\n    timer|\n}", "żtask|"] {
             assert_eq!(key(t), None, "{t}");
         }
-        assert!(typed("task", Lang::Python, 4).is_none());
+        assert!(typed("task", Lang::Python, 4, Family::Esp32).is_none());
     }
 
     #[test]

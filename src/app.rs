@@ -4,7 +4,8 @@ use crate::dialogs::Dialog;
 use crate::code::{self, Call, Parameters};
 use crate::editor::{Action, Completion, CompletionItem, Conflict, Diagnostic, Doc, Include, IncludeFix, include_at, Word};
 use crate::history::{Kind, Window};
-use crate::idf::{self, Env, Installation};
+use crate::esp8266;
+use crate::idf::{self, Env, Family, Installation};
 use crate::import::Plan;
 use crate::fixes::{self, Change, QuickFix};
 use crate::lsp::{self, Client, Incoming};
@@ -66,6 +67,8 @@ struct PendingTask {
     title: String,
     argv: Vec<String>,
     cwd: PathBuf,
+    /// The serial port for the tools that `idf.py` starts without giving it to them (ESP8266_RTOS_SDK).
+    port: Option<String>,
 }
 
 /// `idf.py` commands that connect to the board.
@@ -683,6 +686,7 @@ impl App {
             p.file = lsp::strip_verbatim(f);
         }
         self.settings.add_recent(&p.name, &p.file);
+        self.settings.recent[0].target.clone_from(&p.target);
         self.save_settings();
         let dir = p.dir().to_owned();
         self.expanded = [p.file.clone(), dir.clone(), dir.join("main")].into();
@@ -776,17 +780,31 @@ impl App {
         match wanted {
             // We do not silently replace the version selected in the project.
             Some(p) => find(p),
-            None => self.default_installation(),
+            None => self.default_installation(self.family()),
         }
     }
 
-    pub fn default_installation(&self) -> Option<&Installation> {
-        self.settings
-            .default_idf
+    /// The chip family of the open project.
+    pub fn family(&self) -> Family {
+        self.project.as_ref().map(Project::family).unwrap_or_default()
+    }
+
+    /// Installations of the SDK for the given family.
+    pub fn family_installs(&self, family: Family) -> impl Iterator<Item = &Installation> {
+        self.installs.iter().filter(move |i| i.family() == family)
+    }
+
+    pub fn default_installation(&self, family: Family) -> Option<&Installation> {
+        let chosen = match family {
+            Family::Esp32 => &self.settings.default_idf,
+            Family::Esp8266 => &self.settings.default_esp8266,
+        };
+        let installs = || self.family_installs(family);
+        chosen
             .as_ref()
-            .and_then(|p| self.installs.iter().find(|i| i.path == *p))
-            .or_else(|| self.installs.iter().find(|i| i.is_finished()))
-            .or(self.installs.first())
+            .and_then(|p| installs().find(|i| i.path == *p))
+            .or_else(|| installs().find(|i| i.is_finished()))
+            .or_else(|| installs().next())
     }
 
     pub fn load_env(&mut self) {
@@ -797,6 +815,7 @@ impl App {
         let Some(inst) = self.installation().cloned() else {
             self.env_error = Some(match self.project.as_ref().and_then(|p| p.idf_path.as_ref()) {
                 Some(p) => tr!("idf.project_idf_missing", path = p.display()),
+                None if self.family() == Family::Esp8266 => tr!("esp8266.none_found").into(),
                 None => tr!("idf.none_found").into(),
             });
             return;
@@ -1000,7 +1019,11 @@ impl App {
     }
 
     pub fn start_task(&mut self, kind: TaskKind, title: &str, argv: Vec<String>, cwd: PathBuf) {
-        let next = PendingTask { kind, title: title.into(), argv, cwd };
+        self.start_pending(PendingTask { kind, title: title.into(), argv, cwd, port: None });
+    }
+
+    fn start_pending(&mut self, next: PendingTask) {
+        let kind = next.kind;
         // When the previous task is still running, its result is the one to be seen.
         let shown = self.task.as_ref().filter(|t| t.term.running() && t.kind != TaskKind::Monitor).map_or(kind, |t| t.kind);
         self.open_tab(if shown == TaskKind::Configure { Tab::Cmake } else { Tab::Build });
@@ -1037,14 +1060,15 @@ impl App {
         if let Some(t) = self.shown_task(false).map(|t| t.again.clone()) {
             // We do not collapse a console expanded by an error while the pointer is over it.
             let shown = self.show_start_console;
-            self.start_task(t.kind, &t.title, t.argv, t.cwd);
+            self.start_pending(t);
             self.show_start_console = shown;
         }
     }
 
     fn spawn_task(&mut self, t: PendingTask) {
         // EIM creates its own environment: Python and `IDF_PATH` of the project's version would get mixed up with the one being installed.
-        let env = self.env.as_ref().filter(|_| t.kind != TaskKind::Eim).map(|e| e.vars.clone()).unwrap_or_default();
+        let mut env = self.env.as_ref().filter(|_| t.kind != TaskKind::Eim).map(|e| e.vars.clone()).unwrap_or_default();
+        env.extend(t.port.iter().map(|p| ("ESPTOOL_PORT".to_owned(), p.clone())));
         self.build_problems.clear();
         // In English, like everything that `idf.py` prints later.
         let intro = if t.kind == TaskKind::Configure { "Reloading CMake, please wait..." } else { "" };
@@ -1077,7 +1101,7 @@ impl App {
     pub fn close_menuconfig(&mut self) {
         match &self.task {
             Some(t) if t.term.running() && t.term.full_screen() => {
-                t.term.quit_menuconfig();
+                t.term.quit_menuconfig(self.family());
                 self.focus_terminal = true;
             }
             // The menu has not appeared yet, so there is nothing to save.
@@ -1098,6 +1122,11 @@ impl App {
     /// Runs `idf.py` with the given commands.
     pub fn idf(&mut self, kind: TaskKind, title: &str, commands: &[&str]) {
         let Some(project) = self.project.clone() else { return };
+        let family = project.family();
+        // The menu shows only the commands the SDK has.
+        let Some(names) = commands.iter().map(|c| if *c == project.target { Some(*c) } else { family.command(c) }).collect::<Option<Vec<_>>>() else {
+            return self.toast(tr!("esp8266.no_command", command = commands.join(" ")), true);
+        };
         let Some(env) = self.env.clone() else {
             let e = self.env_error.clone().unwrap_or(tr!("idf.env_still_loading").into());
             self.toast(e, true);
@@ -1119,31 +1148,40 @@ impl App {
         {
             return self.toast(e.to_string(), true);
         }
+        let monitor_baud = if commands.contains(&"monitor") { project.monitor_baud } else { 0 };
+        if family == Family::Esp8266
+            && monitor_baud > 0
+            && let Err(e) = esp8266::set_monitor_baud(project.dir(), monitor_baud)
+        {
+            return self.toast(e.to_string(), true);
+        }
         let mut argv = match env.idf_py() {
             Ok(a) => a,
             Err(e) => return self.toast(e, true),
         };
+        let mut port = None;
         if commands.iter().any(|c| needs_port(c)) {
             if self.debug.is_some() {
                 return self.toast(tr!("debug.busy"), true);
             }
-            let Some(port) = self.port() else {
+            let Some(p) = self.port() else {
                 self.toast(tr!("task.no_port"), true);
                 return;
             };
-            argv.extend(["-p".into(), port]);
+            argv.extend(["-p".into(), p.clone()]);
+            port = (family == Family::Esp8266).then_some(p);
             if project.flash_baud > 0 {
                 argv.extend(["-b".into(), project.flash_baud.to_string()]);
             }
         }
         argv.extend(project.idf_args.split_whitespace().map(str::to_owned));
-        for c in commands {
-            argv.push((*c).into());
-            if *c == "monitor" && project.monitor_baud > 0 {
-                argv.extend(["--monitor-baud".into(), project.monitor_baud.to_string()]);
+        for c in names {
+            argv.push(c.into());
+            if c == "monitor" && family == Family::Esp32 && monitor_baud > 0 {
+                argv.extend(["--monitor-baud".into(), monitor_baud.to_string()]);
             }
         }
-        self.start_task(kind, title, argv, project.dir().to_owned());
+        self.start_pending(PendingTask { kind, title: title.into(), argv, cwd: project.dir().to_owned(), port });
     }
 
     pub fn build(&mut self) {
@@ -1167,7 +1205,8 @@ impl App {
         if build.is_dir() && !build.join("CMakeCache.txt").exists() && build.join("CMakeFiles").is_dir() {
             let _ = std::fs::remove_dir_all(&build);
         }
-        if project::target_from_sdkconfig(&dir).as_deref() == Some(target.as_str()) {
+        // ESP8266_RTOS_SDK knows only one chip, so it has no `set-target`.
+        if Family::of_target(&target) == Family::Esp8266 || project::target_from_sdkconfig(&dir).as_deref() == Some(target.as_str()) {
             self.idf(TaskKind::Configure, tr!("task.configure"), &["reconfigure"]);
         } else {
             self.idf(TaskKind::Configure, tr!("task.configure"), &["set-target", &target]);
@@ -1176,9 +1215,26 @@ impl App {
 
     pub fn set_target(&mut self, target: &str) {
         let Some(p) = &mut self.project else { return };
+        let other_sdk = p.family() != Family::of_target(target);
         p.target = target.into();
+        if other_sdk {
+            p.idf_path = None;
+            p.debug.clear();
+        }
+        self.settings.recent.iter_mut().filter(|r| r.path == p.file).for_each(|r| r.target = target.into());
         self.store_project();
-        self.configure();
+        self.save_settings();
+        if !other_sdk {
+            return self.configure();
+        }
+        // The monitor runs in the environment of the previous SDK.
+        self.stop_task();
+        if let Err(e) = project::forget_configuration(&self.dir()) {
+            return self.toast(e.to_string(), true);
+        }
+        self.size = None;
+        self.configure_on_env = true;
+        self.load_env();
     }
 
     pub fn open_shell(&mut self) {
@@ -1202,6 +1258,19 @@ impl App {
         let argv = idf::eim_install(&eim, version, targets, root, self.settings.eim_do_not_track);
         self.start_task(TaskKind::Eim, &tr!("task.install_idf", version), argv, root_cwd());
         if root != idf::default_root() && !self.settings.idf_roots.iter().any(|r| r == root) {
+            self.settings.idf_roots.push(root.to_owned());
+            self.save_settings();
+        }
+    }
+
+    /// Installs ESP8266_RTOS_SDK in the folder `root` or repairs the installation from this folder.
+    pub fn esp8266_install(&mut self, root: &Path) {
+        let argv = match esp8266::installer(&self.settings.dir, root) {
+            Ok(a) => a,
+            Err(e) => return self.toast(e, true),
+        };
+        self.start_task(TaskKind::Eim, tr!("esp8266.task_install"), argv, root_cwd());
+        if root != esp8266::default_root() && !self.settings.idf_roots.iter().any(|r| r == root) {
             self.settings.idf_roots.push(root.to_owned());
             self.save_settings();
         }
@@ -1713,7 +1782,7 @@ impl App {
     /// Code templates for `byte` and the beginning of the word being replaced.
     fn templates(&self, byte: usize) -> Option<(usize, Vec<CompletionItem>)> {
         let d = self.doc().filter(|d| !d.readonly)?;
-        let (start, list) = snippets::available(&d.text, d.lang, byte)?;
+        let (start, list) = snippets::available(&d.text, d.lang, byte, self.family())?;
         let item = |s: &'static snippets::Snippet| CompletionItem {
             label: s.key.into(),
             detail: tr!("snippets.detail", title = s.title()),
@@ -2771,6 +2840,7 @@ impl App {
                     if let Ok(p) = &r {
                         n.name.clone_from(&p.name);
                         n.target.clone_from(&p.target);
+                        n.choose_sdk = true;
                     }
                     n.plan = Some(r);
                 }
@@ -2813,7 +2883,7 @@ impl App {
                 (Pick::ProjectParent, Some(Dialog::Settings(w))) => w.options.projects_dir = path,
                 (Pick::ImportSource, Some(Dialog::Import(n))) => n.from = path.display().to_string(),
                 (Pick::InstallRoot, Some(Dialog::Idf(m))) => m.root = path.display().to_string(),
-                (Pick::InstallRoot, Some(Dialog::Settings(w))) => w.idf.root = path.display().to_string(),
+                (Pick::InstallRoot, Some(Dialog::Settings(w))) => w.manager().root = path.display().to_string(),
                 _ => {}
             },
             Msg::Search(id, r) => {

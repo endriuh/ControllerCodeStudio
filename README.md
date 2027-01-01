@@ -1,7 +1,7 @@
 # ControllerCodeStudio
 
-A development environment (IDE) for microcontrollers, for now from the **ESP32** family,<br>
-written in Rust and based on the official ESP-IDF from Espressif.
+A development environment (IDE) for microcontrollers, from the **ESP32** and **ESP8266** families,<br>
+written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espressif.
 
 ## Features
 
@@ -81,9 +81,32 @@ Building an AppImage for other Linux computers is described in [COMPILATION.md](
 
 ## Getting started
 
-1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>With a project open, the same is in **File → Settings → ESP32**.
-2. **New project → ESP32** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
+1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places.
+2. **New project → ESP32** or **ESP8266** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
 3. **Run** (F5) – builds, flashes the program and opens the monitor. <br>Ctrl+] ends the monitor.
+
+## ESP8266: D1, D1 mini, NodeMCU
+
+Programs for the ESP8266 use ESP8266_RTOS_SDK from Espressif. <br>It is no longer developed, but it still works, and the program installs it by itself (about 500 MB).
+Projects can be written in C or C++, as for the ESP32.
+
+The new project window has a list of boards, which sets the flash size.
+The code uses GPIO numbers, not the descriptions from the board. <br>On the D1 mini, D1 R2 and NodeMCU these are:
+
+| Board | D0 | D1 | D2 | D3 | D4 | D5 | D6 | D7 | D8 |
+|---|---|---|---|---|---|---|---|---|---|
+| GPIO | 16 | 5 | 4 | 0 | 2 (LED) | 14 | 12 | 13 | 15 |
+
+The older D1 R1 has other numbers next to its pins, check them in its documentation.
+
+Differences from the ESP32:
+
+- There is no debugger, because the chip has no JTAG, and the GDB Stub from this SDK works only after a crash.
+- The menu shows only the commands this SDK has, e.g. it has no `merge-bin` and `efuse-summary`.
+- Arduino code has to be rewritten, because the SDK does not contain the Arduino libraries.
+- After leaving MenuConfig a question about saving may appear also without changes.
+
+A project can be moved between the families with the **Chip** list on the toolbar: the previous `sdkconfig` stays as `sdkconfig.old`.
 
 ## Program language
 

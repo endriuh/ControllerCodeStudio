@@ -7,6 +7,7 @@ use crate::fixes::{self, Change, QuickFix};
 use crate::highlight::{self, Colors, Lang, Paint};
 use crate::history::{self, Store};
 use crate::shortcuts::{Command, Shortcuts};
+use crate::idf::Family;
 use crate::snippets::{self, Session, Snippet};
 use crate::style::CodeStyle;
 use crate::symbols::{header_at, name_at, word_at};
@@ -114,6 +115,8 @@ pub struct Doc {
     disk: String,
     crlf: bool,
     pub readonly: bool,
+    /// The chip family of the project; code templates depend on it.
+    pub family: Family,
     pub lang: Lang,
     pub id: Id,
     /// The text version number, increased with every change.
@@ -207,6 +210,7 @@ impl Doc {
             quick: (0, vec![]),
             fix_list: None,
             session: None,
+            family: Family::default(),
             inactive: vec![],
             cursor: 0,
             goto: None,
@@ -1829,7 +1833,7 @@ fn handle_keys(ui: &Ui, doc: &mut Doc, completion: &mut Option<Completion>, para
                 let it = c.visible(&prefix)[c.selected.min(n - 1)].clone();
                 doc.cursor = sel.end;
                 // Tab after a whole shortcut expands the template, unless something else was chosen in the list.
-                let snippet = snippets::typed(&doc.text, doc.lang, sel.end).filter(|_| tab && c.selected == 0 && doc.session.is_none());
+                let snippet = snippets::typed(&doc.text, doc.lang, sel.end, doc.family).filter(|_| tab && c.selected == 0 && doc.session.is_none());
                 if let Some((start, s)) = snippet {
                     insert_snippet(ui, doc, s, start..sel.end, style);
                 } else if tab && it.insert == prefix && it.snippet.is_none() && doc.session.is_some() {
@@ -1855,7 +1859,7 @@ fn handle_keys(ui: &Ui, doc: &mut Doc, completion: &mut Option<Completion>, para
         }
     } else if sel.is_empty()
         && ui.input(|i| i.key_pressed(Key::Tab) && i.modifiers.is_none())
-        && let Some((start, s)) = snippets::typed(&doc.text, doc.lang, sel.end)
+        && let Some((start, s)) = snippets::typed(&doc.text, doc.lang, sel.end, doc.family)
     {
         key(Modifiers::NONE, Key::Tab);
         insert_snippet(ui, doc, s, start..sel.end, style);

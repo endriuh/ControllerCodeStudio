@@ -1,5 +1,6 @@
 //! The `.ccsproj` project file and creating projects from ESP-IDF templates and examples.
 
+use crate::idf::Family;
 use crate::settings::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -58,6 +59,10 @@ impl Default for Project {
 impl Project {
     pub fn dir(&self) -> &Path {
         self.file.parent().unwrap_or(Path::new("."))
+    }
+
+    pub fn family(&self) -> Family {
+        Family::of_target(&self.target)
     }
 
     pub fn load(file: &Path) -> Result<Self, String> {
@@ -140,13 +145,28 @@ pub fn target_from_sdkconfig(dir: &Path) -> Option<String> {
         .map(|v| v.trim_end_matches('"').to_owned())
 }
 
+/// Prepares the project for an SDK of another chip family: the same that `idf.py set-target` does within one SDK.
+pub fn forget_configuration(dir: &Path) -> std::io::Result<()> {
+    let (config, build) = (dir.join("sdkconfig"), dir.join("build"));
+    if config.is_file() {
+        std::fs::rename(&config, dir.join("sdkconfig.old"))?;
+    }
+    if build.join("CMakeCache.txt").is_file() {
+        std::fs::remove_dir_all(&build)?;
+    }
+    Ok(())
+}
+
 const BUILD_TYPE: &str = "CMAKE_BUILD_TYPE=";
 /// ESP-IDF optimization levels; `true` means Release. The first one of a given mode is the default.
-const OPTIMIZATION: [(&str, bool); 4] = [
+const OPTIMIZATION: [(&str, bool); 6] = [
     ("CONFIG_COMPILER_OPTIMIZATION_DEBUG", false),
     ("CONFIG_COMPILER_OPTIMIZATION_NONE", false),
     ("CONFIG_COMPILER_OPTIMIZATION_SIZE", true),
     ("CONFIG_COMPILER_OPTIMIZATION_PERF", true),
+    // ESP8266_RTOS_SDK.
+    ("CONFIG_COMPILER_OPTIMIZATION_LEVEL_DEBUG", false),
+    ("CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE", true),
 ];
 
 /// The mode from the additional `idf.py` options: `true` is Release, `false` is Debug.
@@ -197,10 +217,15 @@ pub fn apply_release(dir: &Path, release: bool) -> std::io::Result<()> {
     if optimization(&text).is_none_or(|now| now == release) {
         return Ok(());
     }
-    let chosen = OPTIMIZATION.iter().find(|(_, r)| *r == release).map(|(k, _)| *k);
+    fn switch(line: &str) -> Option<&str> {
+        line.strip_suffix("=y").or_else(|| line.strip_prefix("# ")?.strip_suffix(" is not set"))
+    }
+    // Each SDK has its own names.
+    let known = |key: &str| text.lines().any(|l| switch(l) == Some(key));
+    let chosen = OPTIMIZATION.iter().find(|(k, r)| *r == release && known(k)).map(|(k, _)| *k);
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        let key = line.strip_suffix("=y").or_else(|| line.strip_prefix("# ")?.strip_suffix(" is not set"));
+        let key = switch(line);
         match key.filter(|k| OPTIMIZATION.iter().any(|(o, _)| o == k)) {
             Some(k) if Some(k) == chosen => out += &format!("{k}=y"),
             Some(k) => out += &format!("# {k} is not set"),
@@ -301,8 +326,8 @@ pub fn create(
     };
     let io = |e: std::io::Error| tr!("project.create_failed", error = e);
     match source {
-        // Older ESP-IDF versions (before v5.4) have no C++ template.
-        Source::TemplateCpp if !from.is_dir() => {
+        // Older ESP-IDF versions (before v5.4) have no C++ template, and ESP8266_RTOS_SDK has none at all.
+        Source::TemplateC | Source::TemplateCpp if !from.is_dir() && (*source == Source::TemplateCpp || Family::of_target(target) == Family::Esp8266) => {
             std::fs::create_dir_all(dir.join("main")).map_err(io)?;
             std::fs::write(dir.join("CMakeLists.txt"), ROOT_CMAKE).map_err(io)?;
         }
@@ -485,6 +510,26 @@ mod tests {
             apply_release(d.path(), release).unwrap();
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text(after), "{before} {release}");
             assert_eq!(release_in_sdkconfig(d.path()), Some(release));
+        }
+    }
+
+    #[test]
+    fn build_mode_in_old_sdkconfig() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("sdkconfig");
+        let (debug, release) = ("CONFIG_COMPILER_OPTIMIZATION_LEVEL_DEBUG", "CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE");
+        std::fs::write(&file, format!("{debug}=y\n# {release} is not set\n")).unwrap();
+        apply_release(d.path(), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# {debug} is not set\n{release}=y\n"));
+        assert_eq!(release_in_sdkconfig(d.path()), Some(true));
+    }
+
+    #[test]
+    fn esp8266_project_needs_no_template() {
+        let (sdk, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (source, file) in [(Source::TemplateC, "main/main.c"), (Source::TemplateCpp, "main/main.cpp")] {
+            let p = create(sdk.path(), &source, out.path(), &file[file.len() - 3..].replace('.', "_"), "esp8266").unwrap();
+            assert!(p.dir().join(file).is_file() && p.dir().join("CMakeLists.txt").is_file());
         }
     }
 

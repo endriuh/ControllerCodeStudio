@@ -4,7 +4,7 @@ use crate::app::{App, Msg, Pick, Tab, Task, TaskKind};
 use crate::dialogs::{self, Dialog};
 use crate::editor::{self, Action, Conflict, severity_color};
 use crate::icons::Icon;
-use crate::idf;
+use crate::idf::{self, Family};
 use crate::new_item::{self, Kind};
 use crate::recent::{self, RowAction};
 use crate::shortcuts::Command;
@@ -362,9 +362,8 @@ impl App {
                     };
                     // Project kinds; further platforms are added here and in the “File” menu.
                     let (new, _) = MenuButton::from_button(new).ui(ui, |ui| {
-                        let item = Button::new(RichText::new(recent::PLATFORM).size(16.0)).min_size(vec2(160.0, 32.0));
-                        if ui.add(item).clicked() {
-                            self.new_project_dialog();
+                        if let Some(f) = family_buttons(ui) {
+                            self.new_project(f);
                         }
                     });
                     let color = ui.visuals().text_color();
@@ -377,9 +376,8 @@ impl App {
                     }
                     // The list of configuration tools; further platforms are added here.
                     let (tools, _) = MenuButton::from_button(big(Icon::TOOLS, tr!("start.tools"), true)).ui(ui, |ui| {
-                        let item = Button::new(RichText::new(recent::PLATFORM).size(16.0)).min_size(vec2(160.0, 32.0));
-                        if ui.add(item).clicked() {
-                            self.idf_dialog();
+                        if let Some(f) = family_buttons(ui) {
+                            self.sdk_dialog(f);
                         }
                     });
                     if add(ui, big(Icon::SETTINGS, tr!("start.settings"), false)).clicked() {
@@ -520,8 +518,10 @@ impl App {
             ui.menu_button(tr!("menu.file"), |ui| {
                 ui.set_min_width(220.0);
                 ui.menu_button(tr!("menu.new_project"), |ui| {
-                    if item(ui, true, recent::PLATFORM, "") {
-                        self.new_project_dialog();
+                    for f in Family::ALL {
+                        if item(ui, true, f.name(), "") {
+                            self.new_project(f);
+                        }
                     }
                 });
                 if item(ui, true, tr!("menu.open_project"), "") {
@@ -699,6 +699,7 @@ impl App {
                     self.partitions_dialog();
                 }
                 ui.separator();
+                let family = self.family();
                 // Without irreversible commands (writing eFuse, keys) and those that require parameters.
                 for (group, kind, commands) in [
                     (tr!("menu.build_part"), TaskKind::Build, &[
@@ -729,9 +730,13 @@ impl App {
                         (tr!("menu.diag"), "diag", tr!("menu.diag_hint")),
                     ]),
                 ] {
+                    let commands: Vec<_> = commands.iter().filter_map(|(n, c, h)| Some((n, c, family.command(c)?, h))).collect();
+                    if commands.is_empty() {
+                        continue;
+                    }
                     ui.menu_button(group, |ui| {
-                        for (name, command, hint) in commands {
-                            let mut r = ui.add(Button::new(*name).shortcut_text(*command));
+                        for (name, command, shown, hint) in commands {
+                            let mut r = ui.add(Button::new(*name).shortcut_text(shown));
                             if !hint.is_empty() {
                                 r = r.on_hover_text(*hint);
                             }
@@ -742,7 +747,11 @@ impl App {
                         }
                     });
                 }
-                if item(ui, true, tr!("menu.docs"), "") {
+                if item(ui, true, if family == Family::Esp8266 { tr!("esp8266.docs") } else { tr!("menu.docs") }, "") {
+                    if family == Family::Esp8266 {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(crate::esp8266::DOCS));
+                        return;
+                    }
                     self.idf(TaskKind::Other, tr!("menu.docs"), &["docs"]);
                 }
                 ui.separator();
@@ -817,7 +826,10 @@ impl App {
             if ui.add_enabled(self.can_reset(), Icon::RESET.button(tr!("toolbar.reset"))).on_hover_text(hint(tr!("toolbar.reset_hint"), Command::Reset)).clicked() {
                 self.reset_board();
             }
-            if ui.add_enabled(free, Icon::DEBUG.button(tr!("debug.start"))).on_hover_text(hint(tr!("debug.start_hint"), Command::Debug)).clicked() {
+            if ui.add_enabled(free && self.can_debug(), Icon::DEBUG.button(tr!("debug.start")))
+                .on_hover_text(hint(tr!("debug.start_hint"), Command::Debug))
+                .on_disabled_hover_text(if self.can_debug() { tr!("debug.start_hint") } else { tr!("esp8266.no_debugger") })
+                .clicked() {
                 self.debug();
             }
             if ui.add_enabled(free, Icon::SETTINGS.button("MenuConfig")).on_hover_text(tr!("toolbar.menuconfig_hint")).clicked() {
@@ -829,7 +841,11 @@ impl App {
             }
             ui.separator();
             ui.label(tr!("toolbar.chip"));
-            let targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
+            let mut targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
+            // The other family is at the end, if its SDK is installed.
+            for f in Family::ALL.into_iter().filter(|f| *f != p.family()) {
+                targets.extend(self.default_installation(f).map(|i| idf::targets(&i.path)).unwrap_or_default());
+            }
             let mut chosen = None;
             ui.add_enabled_ui(free, |ui| {
                 ComboBox::from_id_salt("chip").width(0.0).selected_text(idf::target_label(&p.target)).show_ui(ui, |ui| {
@@ -935,12 +951,12 @@ impl App {
                     }
                     ui.separator();
                 }
-                let name = self.installation().map(|i| format!("ESP-IDF {}", i.name));
+                let name = self.installation().map(|i| format!("{} {}", i.family().sdk_name(), i.name));
                 if let Some(e) = self.env_error.clone() {
                     let color = ui.visuals().error_fg_color;
-                    let problem = Button::new((Icon::WARNING.mark_atom(color), RichText::new(tr!("status.idf_problem")).color(color))).gap(crate::icons::GAP);
+                    let problem = Button::new((Icon::WARNING.mark_atom(color), RichText::new(if self.family() == Family::Esp8266 { tr!("esp8266.problem") } else { tr!("status.idf_problem") }).color(color))).gap(crate::icons::GAP);
                     if ui.add(problem).on_hover_text(e).clicked() {
-                        self.idf_dialog();
+                        self.sdk_dialog(self.family());
                     }
                 } else if self.env_loading {
                     ui.spinner();
@@ -1022,7 +1038,7 @@ impl App {
             // The project node is not a directory, so in `expanded` it is marked by the `.ccsproj` file.
             if self.tree_root(ui, &file, &name, 0, None) {
                 if let Some(idf) = idf
-                    && self.tree_root(ui, &idf, "esp-idf", 1, Some(false))
+                    && self.tree_root(ui, &idf, if Family::of_sdk(&idf) == Family::Esp8266 { "esp8266-rtos-sdk" } else { "esp-idf" }, 1, Some(false))
                 {
                     self.tree_dir(ui, &idf, 2, false);
                 }
@@ -1338,6 +1354,7 @@ impl App {
             shortcuts: &self.settings.shortcuts,
         };
         let i = self.active;
+        self.docs[i].family = self.family();
         let actions = editor::show(ui, &mut self.docs[i], &mut self.completion, &mut self.parameters, &opts);
         self.take_marks(i);
         for a in actions {
@@ -1824,7 +1841,11 @@ impl App {
     }
 
     pub fn new_project_dialog(&mut self) {
-        self.dialog = Some(Dialog::NewProject(dialogs::NewProject::new(self)));
+        self.new_project(Family::Esp32);
+    }
+
+    pub fn new_project(&mut self, family: Family) {
+        self.dialog = Some(Dialog::NewProject(dialogs::NewProject::new(self, family)));
     }
 
     pub fn settings_dialog(&mut self) {
@@ -1854,9 +1875,22 @@ impl App {
     }
 
     pub fn idf_dialog(&mut self) {
-        self.need_releases();
-        self.dialog = Some(Dialog::Idf(dialogs::IdfManager::default()));
+        self.sdk_dialog(Family::Esp32);
     }
+
+    /// The window with the SDK versions of the given family.
+    pub fn sdk_dialog(&mut self, family: Family) {
+        if family == Family::Esp32 {
+            self.need_releases();
+        }
+        self.dialog = Some(Dialog::Idf(dialogs::IdfManager::new(family)));
+    }
+}
+
+/// The list of chip families in the menus of the start screen.
+fn family_buttons(ui: &mut Ui) -> Option<Family> {
+    let item = |f: &Family| Button::new(RichText::new(f.name()).size(16.0)).min_size(vec2(160.0, 32.0));
+    Family::ALL.into_iter().filter(|f| ui.add(item(f)).clicked()).last()
 }
 
 /// Remembers the identifier of the console, so that the keyboard shortcuts of the IDE do not interfere with it. The stage description is

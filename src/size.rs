@@ -1,7 +1,7 @@
 //! Program size after building: flash and RAM usage and the difference from the previous build.
 
 use crate::icons::{self, Icon};
-use crate::idf::Env;
+use crate::idf::{Env, Family};
 use egui::{Atom, Button, Color32, Grid, IdSalt, Popup, PopupCloseBehavior, Rect, RichText, Ui, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,9 +81,11 @@ pub fn measure(project: &Path, env: &Env) -> Option<Report> {
     let bin = std::fs::metadata(build.join(about["app_bin"].as_str()?)).ok()?;
     let table = std::fs::read(build.join("partition_table/partition-table.bin")).unwrap_or_default();
     let mut regions = vec![Region { name: FLASH.into(), used: bin.len(), total: smallest_app(&table).unwrap_or(0) }];
-    regions.extend(ram(&build.join(format!("{}.map", about["project_name"].as_str()?)), env).unwrap_or_default());
+    let family = Family::of_sdk(&env.idf);
+    regions.extend(ram(&build.join(format!("{}.map", about["project_name"].as_str()?)), env, family).unwrap_or_default());
     let now = Size {
-        target: about["target"].as_str().unwrap_or_default().into(),
+        // ESP8266_RTOS_SDK does not write the chip there.
+        target: about["target"].as_str().unwrap_or(family.target()).into(),
         stamp: bin.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos(),
         regions,
     };
@@ -111,10 +113,14 @@ fn smallest_app(table: &[u8]) -> Option<u64> {
         .min()
 }
 
-fn ram(map: &Path, env: &Env) -> Option<Vec<Region>> {
+fn ram(map: &Path, env: &Env, family: Family) -> Option<Vec<Region>> {
     let python = env.find("python").or_else(|| env.find("python3"))?;
     let mut cmd = std::process::Command::new(python);
-    cmd.args(["-m", "esp_idf_size", "--format", "json2"]).arg(map);
+    match family {
+        Family::Esp32 => cmd.args(["-m", "esp_idf_size", "--format", "json2"]),
+        Family::Esp8266 => cmd.arg(env.idf.join("tools/idf_size.py")).arg("--json"),
+    };
+    cmd.arg(map);
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
     // Older versions of the tool know the `json2` format only with this setting.
     cmd.env("ESP_IDF_SIZE_NG", "1");
@@ -125,7 +131,20 @@ fn ram(map: &Path, env: &Env) -> Option<Vec<Region>> {
         cmd.creation_flags(0x0800_0000);
     }
     let out = cmd.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
-    parse_ram(&serde_json::from_slice(&out.stdout).ok()?)
+    let v = serde_json::from_slice(&out.stdout).ok()?;
+    match family {
+        Family::Esp32 => parse_ram(&v),
+        Family::Esp8266 => parse_old_ram(&v),
+    }
+}
+
+/// The output of `idf_size.py` from ESP8266_RTOS_SDK.
+fn parse_old_ram(v: &Value) -> Option<Vec<Region>> {
+    let region = |name: &str, used: &str, free: &str| {
+        let used = v[used].as_u64()?;
+        Some(Region { name: name.into(), used, total: used + v[free].as_u64()? })
+    };
+    Some(vec![region("DRAM", "used_dram", "available_dram")?, region("IRAM", "used_iram", "available_iram")?])
 }
 
 fn parse_ram(v: &Value) -> Option<Vec<Region>> {

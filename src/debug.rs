@@ -2,7 +2,7 @@
 
 use crate::app::{App, Msg, Tab, TaskKind};
 use crate::dialogs::Dialog;
-use crate::idf::{self, Env};
+use crate::idf::{self, Env, Family};
 use crate::memory::{self, Memory};
 use crate::mi::{self, Record, quote};
 use crate::registers::{self, Lookup, Values};
@@ -936,6 +936,9 @@ impl App {
     pub fn debug(&mut self) {
         if let Some(s) = &mut self.debug {
             return s.resume();
+        }
+        if self.family() == Family::Esp8266 {
+            return self.toast(tr!("esp8266.no_debugger"), true);
         }
         match self.debug_ready() {
             Ok(true) => self.idf(TaskKind::Debug, tr!("debug.task"), &["flash"]),

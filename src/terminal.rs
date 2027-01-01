@@ -1,6 +1,6 @@
 //! The PTY terminal: build tasks, the serial monitor, menuconfig and an ordinary shell.
 
-use crate::idf::EimProgress;
+use crate::idf::{EimProgress, Family};
 use crate::monitor::{self, Log};
 use egui::{Color32, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -69,6 +69,73 @@ struct Shared {
     eim: EimProgress,
     /// `idf.py` has finished the earlier commands and started the serial monitor.
     monitor: bool,
+}
+
+/// Replaces the VT100 line drawing characters, which the `vt100` library does not know. Menuconfig from ESP8266_RTOS_SDK draws frames with them.
+#[derive(Default)]
+struct Frames {
+    on: bool,
+    state: Escape,
+}
+
+/// The place in an escape sequence, which may be split between two reads.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Escape {
+    #[default]
+    None,
+    Start,
+    Charset,
+    Csi,
+}
+
+impl Frames {
+    fn convert<'a>(&mut self, data: &'a [u8]) -> Cow<'a, [u8]> {
+        if !self.on && self.state == Escape::None && !data.contains(&0x1b) {
+            return Cow::Borrowed(data);
+        }
+        let mut out = Vec::with_capacity(data.len() + 64);
+        for &b in data {
+            let (state, shown) = match (self.state, b) {
+                (_, 0x1b) => (Escape::Start, None),
+                (Escape::Start, b'(') => (Escape::Charset, None),
+                (Escape::Start, b'[') => (Escape::Csi, None),
+                (Escape::Charset, _) => {
+                    self.on = b == b'0';
+                    (Escape::None, None)
+                }
+                (Escape::Csi, 0x20..=0x3f) => (Escape::Csi, None),
+                (Escape::None, _) if self.on => (Escape::None, frame(b)),
+                _ => (Escape::None, None),
+            };
+            self.state = state;
+            match shown {
+                Some(c) => out.extend_from_slice(c.as_bytes()),
+                None => out.push(b),
+            }
+        }
+        Cow::Owned(out)
+    }
+}
+
+fn frame(b: u8) -> Option<&'static str> {
+    Some(match b {
+        b'j' => "┘",
+        b'k' => "┐",
+        b'l' => "┌",
+        b'm' => "└",
+        b'n' => "┼",
+        b'q' => "─",
+        b't' => "├",
+        b'u' => "┤",
+        b'v' => "┴",
+        b'w' => "┬",
+        b'x' => "│",
+        b'a' => "▒",
+        // Arrows at lists longer than the window.
+        b'.' => "v",
+        b'-' => "^",
+        _ => return None,
+    })
 }
 
 pub struct Terminal {
@@ -162,13 +229,17 @@ impl Terminal {
                 let mut buf = [0u8; 16384];
                 let mut line = vec![];
                 let mut part = vec![];
+                let mut frames = Frames::default();
                 while let Ok(n) = reader.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
                     let reply = {
                         let mut log = log.as_ref().map(|l| l.lock().unwrap());
-                        let data = log.as_mut().map_or(Cow::Borrowed(&buf[..n]), |l| l.feed(&buf[..n]).into());
+                        let data = match &mut log {
+                            Some(l) => l.feed(&buf[..n]).into(),
+                            None => frames.convert(&buf[..n]),
+                        };
                         let mut p = parser.lock().unwrap();
                         p.process(&data);
                         std::mem::take(&mut p.callbacks_mut().0)
@@ -297,7 +368,10 @@ impl Terminal {
     }
 
     /// Asks menuconfig to end; with unsaved changes it will ask itself whether to save them.
-    pub fn quit_menuconfig(&self) {
+    pub fn quit_menuconfig(&self, family: Family) {
+        if family == Family::Esp8266 {
+            return self.quit_old_menuconfig();
+        }
         // Esc closes a popup with a text field, in which “q” would be an ordinary letter.
         self.write(b"\x1b");
         let input = self.input.clone();
@@ -305,6 +379,25 @@ impl Terminal {
             // Sent together they would mean Alt+q.
             std::thread::sleep(Duration::from_millis(300));
             let _ = input.send(b"q".to_vec());
+        });
+    }
+
+    /// Menuconfig from ESP8266_RTOS_SDK leaves one level of the menu after Esc pressed twice.
+    fn quit_old_menuconfig(&self) {
+        const MAX_LEVELS: usize = 12;
+        let (input, parser) = (self.input.clone(), self.parser.clone());
+        std::thread::spawn(move || {
+            for _ in 0..MAX_LEVELS {
+                let asks = {
+                    let p = parser.lock().unwrap();
+                    !p.screen().alternate_screen() || p.screen().contents().contains("save your new configuration")
+                };
+                // At this question Esc would return to the menu.
+                if asks || input.send(b"\x1b\x1b".to_vec()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
         });
     }
 
@@ -888,6 +981,15 @@ pub fn parse_problem(line: &str, cwd: &Path) -> Option<Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_are_drawn_with_lines() {
+        let mut f = Frames::default();
+        let parts: [&[u8]; 5] = [b"qx \x1b", b"(0lq\x1b[1;3", b"4mqk\x1b(", b"Bq\x1b[m", b"x"];
+        let out: Vec<u8> = parts.iter().flat_map(|p| f.convert(p).into_owned()).collect();
+        assert_eq!(String::from_utf8(out).unwrap(), "qx \x1b(0┌─\x1b[1;34m─┐\x1b(Bq\x1b[mx");
+        assert!(matches!(f.convert(b"plain q"), Cow::Borrowed(_)));
+    }
 
     #[test]
     fn gcc_messages() {

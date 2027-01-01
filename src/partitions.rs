@@ -1,6 +1,7 @@
 //! The partition table editor: a table instead of writing `partitions.csv` by hand, a flash usage bar and error checking.
 //!
 //! The rules are the same as in `gen_esp32part.py` from ESP-IDF; the test `idf_partition_rules_match` takes care of this.
+//! ESP8266_RTOS_SDK has an older copy of this file with milder rules (`Config::old`), checked by `esp8266_partition_rules_match`.
 
 use crate::app::App;
 use crate::dialogs::{self, Dialog};
@@ -24,7 +25,13 @@ const DATA: &[(&str, u64)] = &[
 ];
 
 /// Ready-made tables from ESP-IDF.
-const TEMPLATES: [&str; 4] = ["partitions_singleapp.csv", "partitions_singleapp_large.csv", "partitions_two_ota.csv", "partitions_two_ota_large.csv"];
+const TEMPLATES: [&str; 5] = [
+    "partitions_singleapp.csv", "partitions_singleapp_large.csv", "partitions_two_ota.csv", "partitions_two_ota_large.csv",
+    // Only in ESP8266_RTOS_SDK.
+    "partitions_two_ota.1MB.csv",
+];
+/// Data subtypes that ESP8266_RTOS_SDK does not know.
+const NEW_DATA: [&str; 3] = ["undefined", "littlefs", "tee_ota"];
 
 /// Partition colors on the bar; consecutive rows take consecutive colors.
 const COLORS: [u32; 6] = [0x4C8FD0, 0xD98E3F, 0x5FA86A, 0xB277C9, 0xC9605F, 0x3FA5A8];
@@ -129,6 +136,8 @@ pub struct Config {
     /// The old version of secure boot requires a program size that is a multiple of 64 KB.
     secure_v1: bool,
     bootloader: Option<u64>,
+    /// The rules of ESP8266_RTOS_SDK.
+    old: bool,
 }
 
 fn option<'a>(sdkconfig: &'a str, key: &str) -> Option<&'a str> {
@@ -146,6 +155,7 @@ impl Config {
             table_offset: get("PARTITION_TABLE_OFFSET").and_then(number).and_then(|n| n.try_into().ok()).unwrap_or(0x8000),
             flash: get("ESPTOOLPY_FLASHSIZE").and_then(megabytes).unwrap_or(0),
             secure_v1: get("SECURE_BOOT_V1_ENABLED") == Some("y"),
+            old: get("IDF_TARGET") == Some(crate::esp8266::TARGET),
             bootloader: get("BOOTLOADER_OFFSET_IN_FLASH").and_then(number).and_then(|n| n.try_into().ok()),
         }
     }
@@ -170,7 +180,7 @@ fn flash_choice(key: &str) -> Option<u64> {
 }
 
 /// Enables `chosen` and disables the other options from the same list.
-fn choose(sdkconfig: &str, chosen: &str, same_list: impl Fn(&str) -> bool) -> String {
+pub(crate) fn choose(sdkconfig: &str, chosen: &str, same_list: impl Fn(&str) -> bool) -> String {
     let mut found = false;
     let mut lines: Vec<String> = sdkconfig
         .lines()
@@ -262,10 +272,10 @@ fn type_number(text: &str) -> Option<u64> {
 }
 
 /// Subtypes to choose from the list.
-fn subtypes(kind: Option<u64>) -> Vec<String> {
+fn subtypes(kind: Option<u64>, old: bool) -> Vec<String> {
     match kind {
         Some(APP) => ["factory".to_owned()].into_iter().chain((0..16).map(|n| format!("ota_{n}"))).chain(["test".to_owned()]).collect(),
-        Some(DATA_TYPE) => DATA.iter().map(|(n, _)| (*n).to_owned()).collect(),
+        Some(DATA_TYPE) => DATA.iter().filter(|(n, _)| !(old && NEW_DATA.contains(n))).map(|(n, _)| (*n).to_owned()).collect(),
         _ => vec![],
     }
 }
@@ -317,6 +327,7 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
     let mut out = Checked { places: vec![None; rows.len()], problems: vec![] };
     let mut problems = vec![];
     let mut note = |row: usize, error: bool, text: String| problems.push(Problem { row: Some(row), error, text });
+    let old = config.old;
     let mut last_end = Some(config.first());
     let mut special = [vec![], vec![]];
     for (i, row) in rows.iter().enumerate() {
@@ -329,7 +340,7 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
         if f[NAME].len() > MAX_NAME {
             note(i, false, tr!("partitions.long_name", max = MAX_NAME));
         }
-        for flag in f[FLAGS].split(':').map(str::trim).filter(|x| !matches!(*x, "" | "encrypted" | "readonly")) {
+        for flag in f[FLAGS].split(':').map(str::trim).filter(|x| !(matches!(*x, "" | "encrypted") || *x == "readonly" && !old)) {
             note(i, true, tr!("partitions.bad_flag", flag));
         }
         // Environment variables are expanded only by ESP-IDF.
@@ -338,23 +349,33 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
             last_end = None;
             continue;
         }
-        let Some(kind) = type_number(&f[TYPE]) else {
+        let Some(kind) = type_number(&f[TYPE]).filter(|_| !(old && matches!(&*f[TYPE], "bootloader" | "partition_table"))) else {
             note(i, true, tr!("partitions.bad_type", value = f[TYPE]));
             last_end = None;
             continue;
         };
-        let subtype = subtype_number(kind, &f[SUBTYPE]);
-        if kind == APP && f[SUBTYPE].is_empty() {
+        let subtype = match f[SUBTYPE].as_str() {
+            "" if old => Some(0),
+            name if old && (NEW_DATA.contains(&name) || name.starts_with("tee_")) => None,
+            // The old SDK gives the types other than `app` and `data` no names.
+            name if old && kind > DATA_TYPE && number(name).is_none() => None,
+            name => subtype_number(kind, name),
+        };
+        if kind == APP && f[SUBTYPE].is_empty() && !old {
             note(i, true, tr!("partitions.no_subtype").into());
         } else if subtype.is_none() {
             // A component may add its own subtype name, so this does not have to be an error. A number out of range is one.
-            note(i, number(&f[SUBTYPE]).is_some(), tr!("partitions.unknown_subtype", value = f[SUBTYPE]));
+            note(i, old || number(&f[SUBTYPE]).is_some(), tr!("partitions.unknown_subtype", value = f[SUBTYPE]));
         }
         // The place of the main bootloader and of the table itself results from the settings, not from the file.
-        if matches!((kind, subtype), (BOOTLOADER, Some(0 | 2)) | (TABLE, Some(0))) {
+        if !old && matches!((kind, subtype), (BOOTLOADER, Some(0 | 2)) | (TABLE, Some(0))) {
             continue;
         }
-        let align = if kind == APP { 0x10000 } else { 0x1000 };
+        let align = match (kind, old) {
+            (APP, false) => 0x10000,
+            (APP, true) | (_, false) => 0x1000,
+            (_, true) => 4,
+        };
         let start = match f[OFFSET].as_str() {
             "" => last_end.map(|e| e.next_multiple_of(align)),
             text => {
@@ -366,8 +387,8 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
             }
         };
         let size = match kind {
-            BOOTLOADER => config.bootloader.and_then(|b| config.table_offset.checked_sub(b)),
-            TABLE => Some(TABLE_SIZE),
+            BOOTLOADER if !old => config.bootloader.and_then(|b| config.table_offset.checked_sub(b)),
+            TABLE if !old => Some(TABLE_SIZE),
             _ if f[SIZE].is_empty() => {
                 note(i, true, tr!("partitions.no_size").into());
                 None
@@ -408,7 +429,7 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
         out.places[i] = start.zip(size);
         let Some(size) = size else { continue };
         let align = if config.secure_v1 { 0x10000 } else { 0x1000 };
-        if kind == APP && size % align != 0 {
+        if kind == APP && size % align != 0 && !old {
             note(i, true, tr!("partitions.size_align", align = hex(align)));
         }
         if kind == APP && program.is_some_and(|p| p > size) {
@@ -425,16 +446,16 @@ pub fn check(rows: &[Row], config: &Config, program: Option<u64>) -> Checked {
                 let list = &mut special[usize::from(s != 0)];
                 list.push(i);
                 if list.len() > 1 {
-                    note(i, true, tr!("partitions.second_ota", subtype = f[SUBTYPE]));
+                    note(i, !old, tr!("partitions.second_ota", subtype = f[SUBTYPE]));
                 }
                 if size != 0x2000 {
-                    note(i, true, tr!("partitions.ota_size", subtype = f[SUBTYPE]));
+                    note(i, !old, tr!("partitions.ota_size", subtype = f[SUBTYPE]));
                 }
             }
-            Some(2) if size < 0x3000 && !row.has_flag("readonly") => note(i, true, tr!("partitions.small_nvs").into()),
+            Some(2) if size < 0x3000 && !row.has_flag("readonly") => note(i, !old, tr!("partitions.small_nvs").into()),
             _ => {}
         }
-        if matches!(subtype, Some(0 | 3)) && row.has_flag("readonly") {
+        if !old && matches!(subtype, Some(0 | 3)) && row.has_flag("readonly") {
             note(i, true, tr!("partitions.not_readonly", subtype = f[SUBTYPE]));
         }
     }
@@ -666,6 +687,7 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Editor>) -> Option<Box<Editor
 fn rows(ui: &mut Ui, w: &mut Editor, checked: &Checked, height: f32) {
     let added = std::mem::take(&mut w.added);
     let count = w.table.rows.len();
+    let old = w.config.old;
     let (mut remove, mut up) = (None, None);
     let area = ScrollArea::vertical().id_salt("partitions").max_height(height).min_scrolled_height(height).auto_shrink(false);
     area.show(ui, |ui| {
@@ -708,7 +730,7 @@ fn rows(ui: &mut Ui, w: &mut Editor, checked: &Checked, height: f32) {
                     }
                 });
                 ComboBox::from_id_salt(("subtype", i)).selected_text(&row.fields[SUBTYPE]).width(92.0).show_ui(ui, |ui| {
-                    for name in subtypes(kind) {
+                    for name in subtypes(kind, old) {
                         let label = name.clone();
                         ui.selectable_value(&mut row.fields[SUBTYPE], name, label);
                     }
@@ -724,6 +746,9 @@ fn rows(ui: &mut Ui, w: &mut Editor, checked: &Checked, height: f32) {
                         ("encrypted", tr!("partitions.encrypted"), tr!("partitions.encrypted_hint")),
                         ("readonly", tr!("partitions.readonly"), tr!("partitions.readonly_hint")),
                     ] {
+                        if old && flag == "readonly" {
+                            continue;
+                        }
                         let mut on = row.has_flag(flag);
                         if ui.toggle_value(&mut on, name).on_hover_text(hint).clicked() {
                             row.set_flag(flag, on);
@@ -829,6 +854,18 @@ mod tests {
         let rows = Table::parse("a,app,factory,,1M").rows;
         assert_eq!(check(&rows, &Config::parse(SDKCONFIG), Some(2 << 20)).problems.len(), 1);
         assert!(check(&rows, &Config::parse(SDKCONFIG), Some(1 << 20)).problems.is_empty());
+    }
+
+    #[test]
+    fn old_sdk_has_milder_rules() {
+        let config = Config::parse(&format!("{SDKCONFIG}CONFIG_IDF_TARGET=\"esp8266\"\n"));
+        let check = |text: &str| check(&Table::parse(text).rows, &config, None);
+        for text in ["a,app,ota_0,0x11000,1000K\nb,data,ota,,0x2000", "a,app,,,1000", "a,data,nvs,0x9004,0x1000", "a,app,factory,,512K"] {
+            assert!(check(text).ok(), "{text}: {:?}", check(text));
+        }
+        for text in ["a,data,littlefs,,64K", "a,data,nvs,,24K,readonly", "a,bootloader,primary,,", "a,app,factory,0x10800,1M", "a,app,own,,1M", "a,app,factory,,3M"] {
+            assert!(!check(text).ok(), "{text}");
+        }
     }
 
     #[test]

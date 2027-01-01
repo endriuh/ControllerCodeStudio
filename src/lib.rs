@@ -12,6 +12,7 @@ pub mod debug;
 mod debug_ui;
 pub mod dialogs;
 pub mod editor;
+pub mod esp8266;
 pub mod fixes;
 pub mod git;
 pub mod git_ui;

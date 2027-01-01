@@ -2,6 +2,7 @@
 //!
 //! First a plan is made (what to copy and where), then it is carried out. The source directory stays unchanged.
 
+use crate::esp8266;
 use crate::project::{self, Project};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +21,8 @@ pub struct Plan {
     /// The path relative to the source directory and to the new project.
     pub files: Vec<(PathBuf, PathBuf)>,
     generated: Vec<(PathBuf, String)>,
+    /// The flash size of an ESP8266 board in MB.
+    flash_mb: Option<u32>,
 }
 
 fn has_ext(p: &Path, list: &[&str]) -> bool {
@@ -85,6 +88,9 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// The chip given in a board name or a value, e.g. `esp32-s3-devkitc-1`.
 fn target_in(text: &str) -> Option<String> {
     let t: String = text.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
+    if t.contains(esp8266::TARGET) {
+        return Some(esp8266::TARGET.into());
+    }
     let rest = &t[t.find("esp32")? + 5..];
     let model = ["c61", "s2", "s3", "s31", "c2", "c3", "c5", "c6", "h2", "h4", "h21", "p4"]
         .into_iter()
@@ -123,6 +129,8 @@ fn find_target(dir: &Path, pio: &str) -> Option<String> {
     let settings = read(&dir.join(".vscode/settings.json"));
     config("sdkconfig")
         .or_else(|| config("sdkconfig.defaults"))
+        // Names of ESP8266 boards, e.g. `d1_mini`, do not contain the chip.
+        .or_else(|| ini(pio, "platform").filter(|p| p.contains("espressif8266")).map(|_| esp8266::TARGET.into()))
         .or_else(|| ini(pio, "board_build.mcu").and_then(|v| target_in(&v)))
         .or_else(|| ini(pio, "board").and_then(|v| target_in(&v)))
         .or_else(|| {
@@ -137,7 +145,7 @@ fn clean_name(name: &str) -> String {
 }
 
 /// Comments in project files are always in English, regardless of the program's language.
-const REQUIRES_HINT: &str = "Used components, e.g. esp_driver_gpio. When empty, main can use all of them, any other component only the common ones.";
+const REQUIRES_HINT: &str = "Used components, e.g. nvs_flash. When empty, main can use all of them, any other component only the common ones.";
 
 /// The `CMakeLists.txt` file of a component with separate lists of files and dependencies. Paths are relative to the component directory.
 /// Header directories have their own list only when there are subdirectories among them.
@@ -226,6 +234,7 @@ pub fn inspect(from: &Path) -> Result<Plan, String> {
             .filter(|n| project::valid_name(n))
             .unwrap_or_else(|| clean_name(&from.file_name().unwrap_or_default().to_string_lossy())),
         target: target.clone().unwrap_or_else(|| "esp32".into()),
+        flash_mb: ini(&pio, "board").and_then(|b| esp8266::board_flash(&b)),
         ..Default::default()
     };
     if target.is_none() {
@@ -245,7 +254,7 @@ pub fn inspect(from: &Path) -> Result<Plan, String> {
         || text.iter().any(|t| t.contains("Arduino.h"))
         || all.iter().any(|f| has_ext(f, &["ino"]));
     if arduino {
-        plan.warnings.push(tr!("import.arduino").into());
+        plan.warnings.push(if plan.target == esp8266::TARGET { tr!("import.arduino_esp8266") } else { tr!("import.arduino") }.into());
     } else if !text.iter().any(|t| t.contains("app_main")) {
         plan.warnings.push(tr!("import.no_app_main").into());
     }
@@ -350,7 +359,11 @@ pub fn run(plan: &Plan, idf: &Path, parent: &Path, name: &str, target: &str) -> 
         return Err(tr!("import.inside_source").into());
     }
     let existed = dir.exists();
-    let r = copy(plan, &dir).and_then(|()| project::finish(&dir, idf, name, target));
+    let flash = || match plan.flash_mb.filter(|_| target == esp8266::TARGET) {
+        Some(mb) => esp8266::set_flash(&dir, mb).map_err(|e| tr!("project.create_failed", error = e)),
+        None => Ok(()),
+    };
+    let r = copy(plan, &dir).and_then(|()| flash()).and_then(|()| project::finish(&dir, idf, name, target));
     if r.is_err() && !existed {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -452,6 +465,16 @@ mod tests {
         assert!(read(&new.dir().join("CMakeLists.txt")).contains("project(fresh)"));
         assert_eq!(read(&new.dir().join("sdkconfig")), "A");
         assert_eq!(new.open_files, [PathBuf::from("main/main.c")]);
+    }
+
+    #[test]
+    fn esp8266_board_is_recognized() {
+        let d = tree(&[("platformio.ini", "[env:d1]\nplatform = espressif8266\nboard = d1_mini\n"), ("src/main.c", MAIN)]);
+        let p = inspect(d.path()).unwrap();
+        assert_eq!(p.target, "esp8266");
+        let out = tempfile::tempdir().unwrap();
+        let defaults = |name: &str, target: &str| read(&run(&p, Path::new("/sdk"), out.path(), name, target).unwrap().dir().join("sdkconfig.defaults"));
+        assert!(defaults("a", "esp8266").contains("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y"));
     }
 
     #[test]

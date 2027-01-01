@@ -4,6 +4,7 @@
 //! screenshots.
 
 use controller_code_studio::app::{App, TaskKind, Tab};
+use controller_code_studio::idf::{Env, Family};
 use controller_code_studio::terminal::Severity;
 use egui::{Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -1267,7 +1268,7 @@ fn default_project_folder_is_used_for_new_projects() {
     h.get_by_label("Save").click();
     h.run_steps(3);
     let h = harness(&cfg);
-    assert_eq!(NewProject::new(h.state()).parent, dir.display().to_string());
+    assert_eq!(NewProject::new(h.state(), Family::Esp32).parent, dir.display().to_string());
     assert_eq!(Import::new(h.state()).parent, dir.display().to_string());
 }
 
@@ -1281,7 +1282,7 @@ fn every_dialog_closes_with_x() {
     std::fs::write(&file, "").unwrap();
     let app = h.state();
     let dialogs = vec![
-        Dialog::NewProject(NewProject::new(app)),
+        Dialog::NewProject(NewProject::new(app, Family::Esp32)),
         Dialog::Import(Box::new(Import::new(app))),
         Dialog::Idf(Default::default()),
         Dialog::Settings(Box::new(SettingsWindow::new(app))),
@@ -5027,16 +5028,20 @@ fn templates_are_listed_and_undone() {
 #[test]
 #[ignore = "requires ESP-IDF"]
 fn idf_templates_compile() {
-    use controller_code_studio::snippets;
-    use controller_code_studio::{highlight::Lang, style::CodeStyle};
     let t = tempfile::tempdir().unwrap();
     let mut h = harness(&t.path().join("cfg"));
     create_with_wizard(&mut h, t.path(), "templates", "Empty C++ project");
+    build_templates(h, Family::Esp32);
+}
+
+fn build_templates(mut h: H, family: Family) {
+    use controller_code_studio::snippets;
+    use controller_code_studio::{highlight::Lang, style::CodeStyle};
     let main = h.state().dir().join("main");
     let add = |text: &mut String, marker: &str, key: &str| {
         let at = text.find(marker).unwrap();
         text.insert_str(at, key);
-        let (start, s) = snippets::typed(text, Lang::C, at + key.len()).unwrap_or_else(|| panic!("{key}: {text}"));
+        let (start, s) = snippets::typed(text, Lang::C, at + key.len(), family).unwrap_or_else(|| panic!("{key}: {text}"));
         s.insert(text, start..at + key.len(), &CodeStyle::default());
     };
     for name in ["templates_c.c", "templates_cpp.cpp"] {
@@ -5453,19 +5458,24 @@ fn partition_editor_checks_and_saves() {
 #[test]
 #[ignore = "requires ESP-IDF"]
 fn idf_partition_rules_match() {
-    use controller_code_studio::partitions::{Config, Table, check};
     let t = tempfile::tempdir().unwrap();
     let mut h = harness(&t.path().join("cfg"));
     let p = t.path().join("sample");
     sample(&p);
     assert!(h.state_mut().open_project(&p));
     wait(&mut h, "environment", 60, |h| h.state().env.is_some());
-    let env = h.state().env.clone().unwrap();
-    let config = Config::parse("CONFIG_ESPTOOLPY_FLASHSIZE=\"4MB\"\nCONFIG_PARTITION_TABLE_OFFSET=0x8000\n");
+    compare_partition_rules(&h.state().env.clone().unwrap(), "");
+}
+
+/// Compares our checking of partition tables with the script from the SDK.
+fn compare_partition_rules(env: &Env, options: &str) {
+    use controller_code_studio::partitions::{Config, Table, check};
+    let t = tempfile::tempdir().unwrap();
+    let config = Config::parse(&format!("CONFIG_ESPTOOLPY_FLASHSIZE=\"4MB\"\nCONFIG_PARTITION_TABLE_OFFSET=0x8000\n{options}"));
     let dir = env.idf.join("components/partition_table");
     let mut cases: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path())
         .filter(|f| f.extension().is_some_and(|e| e == "csv") && !f.to_string_lossy().contains("tee")).map(read).collect();
-    assert!(cases.len() > 5);
+    assert!(cases.len() > 2);
     cases.extend([
         "a,app,factory,,1M\na,data,nvs,,0x6000", "a,app,factory,,5M", "a,app,factory,0x11000,1M", "a,app,factory,0x8000,1M",
         "a,app,factory,0x10000,1M\nb,data,nvs,0x20000,0x6000", "a,app,factory,,1000", "a,app,,,1M", "a,app,factory,,", "a,xyz,factory,,1M",
@@ -5473,7 +5483,12 @@ fn idf_partition_rules_match() {
         "a,data,ota,,0x2000\nb,data,ota,,0x2000", "a,data,coredump,,64K,readonly", "a,data,,,100\nb,data,fat,,4K", "a,0x40,1,,4K", 
         "a,app,factory,,-0x200000\nb,data,spiffs,,-4M", "a,data,fat,0x9001,4K", "a,data,fat,,010", "a,app,test,0x20000,1m\nb,data,fat,0x9000,4k", "a,data,fat,,0",
         "a, app, 0x10, , 0b1000000000000", "a,partition_table,ota,,\nb,data,fat,,4K", "a,data,0x100,,4K", "a,255,1,,4K",
+        "a,app,factory,0x11000,1M", "a,data,littlefs,,64K", "a,bootloader,primary,,", "a,2,0,,4K", "a,2,ota,,4K",
     ].map(str::to_owned));
+    if !options.is_empty() {
+        // ESP-IDF lets components add names of subtypes, so there this is only a warning.
+        cases.extend(["a,app,own,,1M", "a,data,nvs,,0x6000,readonly"].map(str::to_owned));
+    }
     let csv = t.path().join("t.csv");
     let mut different = vec![];
     for case in &cases {
@@ -5726,4 +5741,267 @@ fn random_editing_with_folded_blocks() {
         let d = &h.state().docs[i];
         assert!(d.blocks.hiding(d.cursor).is_none(), "step {step}: {}", marked(&h));
     }
+}
+
+// ---------------------------------------------------------------- ESP8266
+
+/// A program with a fake ESP8266_RTOS_SDK: enough for the interface, without a compiler.
+fn with_fake_esp8266(t: &Path) -> H {
+    let sdk = t.join("esp/ESP8266_RTOS_SDK");
+    for (file, text) in [("tools/idf.py", ""), ("components/esp8266/x.h", ""), ("version.txt", "v3.4-test"), ("export.sh", "export IDF_PATH=x\n")] {
+        let file = sdk.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let cfg = t.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [t.join("esp")], "default_esp8266": sdk}).to_string()).unwrap();
+    let mut h = harness(&cfg);
+    wait(&mut h, "installations", 20, |h| h.state().default_installation(Family::Esp8266).is_some());
+    h
+}
+
+#[test]
+fn esp8266_is_next_to_esp32() {
+    use controller_code_studio::{dialogs::Dialog, project::Project};
+    use egui_kittest::kittest::NodeT;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_fake_esp8266(t.path());
+    h.get_by_label_contains("Tools").click();
+    h.run_steps(5);
+    shot(&mut h, "esp8266-tools");
+    h.get_by_label("ESP8266").click();
+    h.run_steps(5);
+    assert!(h.query_by_label("v3.4-test").is_some() && h.query_by_label("Install").is_some());
+    shot(&mut h, "esp8266-versions");
+    h.state_mut().dialog = None;
+
+    for (kind, name, board) in [("Empty C project", "first", "D1 mini · 4 MB"), ("Empty C++ project", "second", "ESP-01S · 1 MB")] {
+        h.state_mut().new_project(Family::Esp8266);
+        h.run_steps(4);
+        h.get_by_label(kind).click();
+        if let Some(Dialog::NewProject(n)) = &mut h.state_mut().dialog {
+            n.name = name.into();
+            n.parent = t.path().display().to_string();
+        }
+        h.run_steps(2);
+        if name == "second" {
+            h.get_by_label("Board").click();
+            h.run_steps(3);
+            h.get_by_label(board).click();
+            h.run_steps(3);
+        }
+        shot(&mut h, &format!("esp8266-new-{name}"));
+        h.get_by_label("Create project").click();
+        h.run_steps(3);
+        let p = h.state().project.clone().unwrap();
+        assert_eq!((p.name.as_str(), p.family()), (name, Family::Esp8266));
+        let mb = if name == "first" { 4 } else { 1 };
+        assert_eq!(read(p.dir().join("sdkconfig.defaults")), format!("CONFIG_ESPTOOLPY_FLASHSIZE_{mb}MB=y\n"));
+        assert_eq!(h.state().settings.recent[0].target, "esp8266");
+        h.state_mut().stop_task();
+    }
+    wait(&mut h, "environment", 30, |h| !h.state().env_loading && !h.state().task_running());
+    h.state_mut().dialog = None;
+    h.state_mut().toasts.clear();
+    h.run_steps(3);
+    // The debugger cannot work with this chip, and commands unknown to the SDK are not in the menu.
+    assert!(h.get_all_by_label_contains("Debug").any(|n| n.accesskit_node().is_disabled()));
+    shot(&mut h, "esp8266-project");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Project").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Flash part").is_some() && h.query_by_label_contains("Export").is_none());
+    shot(&mut h, "esp8266-menu");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    for size in [controller_code_studio::ui::MIN_WINDOW_SIZE, [1400.0, 900.0]] {
+        h.set_size(size.into());
+        h.state_mut().settings_dialog();
+        h.run_steps(4);
+        h.get_by_label("Editor").click();
+        h.run_steps(3);
+        let page = h.query_all_by_label("ESP8266").last().expect("the page on the list");
+        page.click();
+        h.run_steps(3);
+        assert!(h.query_by_label("v3.4-test").is_some());
+        shot(&mut h, &format!("esp8266-settings-{}", size[0]));
+        h.state_mut().dialog = None;
+        h.run_steps(2);
+    }
+
+    // Moving the project to a chip with another SDK: the configuration starts again.
+    let dir = h.state().dir();
+    std::fs::create_dir_all(dir.join("build")).unwrap();
+    std::fs::write(dir.join("build/CMakeCache.txt"), "").unwrap();
+    std::fs::write(dir.join("sdkconfig"), "CONFIG_IDF_TARGET=\"esp8266\"\n").unwrap();
+    h.state_mut().set_target("esp32s3");
+    assert!(!dir.join("sdkconfig").exists() && dir.join("sdkconfig.old").is_file() && !dir.join("build/CMakeCache.txt").exists());
+    assert_eq!(Project::open(&dir).unwrap().family(), Family::Esp32);
+    h.state_mut().stop_task();
+}
+
+/// The folder with ESP8266_RTOS_SDK installed by the program: the variable `CCS_ESP8266` or the default one.
+fn esp8266_root() -> PathBuf {
+    std::env::var_os("CCS_ESP8266").map_or_else(controller_code_studio::esp8266::default_root, PathBuf::from)
+}
+
+fn with_esp8266(t: &Path, name: &str, kind: &str) -> H {
+    use controller_code_studio::dialogs::Dialog;
+    let cfg = t.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [esp8266_root()]}).to_string()).unwrap();
+    let mut h = harness(&cfg);
+    wait(&mut h, "installations", 20, |h| h.state().default_installation(Family::Esp8266).is_some());
+    h.state_mut().new_project(Family::Esp8266);
+    h.run_steps(4);
+    h.get_by_label(kind).click();
+    if let Some(Dialog::NewProject(n)) = &mut h.state_mut().dialog {
+        n.name = name.into();
+        n.parent = t.display().to_string();
+    }
+    h.run_steps(2);
+    h.get_by_label("Create project").click();
+    h.run_steps(2);
+    wait(&mut h, "configuration", 300, |h| h.state().configured() && !h.state().task_running());
+    assert!(read(h.state().dir().join("sdkconfig")).contains("CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y"));
+    wait(&mut h, "clangd", 30, |h| h.state().lsp.is_some());
+    h
+}
+
+fn finish_task(h: &mut H, what: &str) {
+    wait(h, what, 400, |h| !h.state().task_running());
+    let term = &h.state().task.as_ref().unwrap().term;
+    assert_eq!(term.exit_code(), Some(0), "{what}: {}", term.text());
+}
+
+fn esp8266_builds(name: &str, kind: &str) {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_esp8266(t.path(), name, kind);
+    // clangd reports an unknown function, so it understands this compiler.
+    let good = h.state().docs[0].text.clone();
+    h.state_mut().docs[0].set_text(good.replace("(void)\n{\n", "(void)\n{\n    missing_function();\n"));
+    wait(&mut h, "analysis", 40, |h| h.state().docs[0].diagnostics.iter().any(|d| d.message.contains("missing_function")));
+    assert_eq!(h.state().docs[0].diagnostics.len(), 1, "{:?}", h.state().docs[0].diagnostics);
+    h.state_mut().docs[0].set_text(good);
+    h.key_press(Key::F7);
+    h.run_steps(2);
+    finish_task(&mut h, "building");
+    assert!(h.state().dir().join(format!("build/{name}.bin")).is_file());
+    wait(&mut h, "program size", 20, |h| h.state().size.is_some());
+    let size = &h.state().size.as_ref().unwrap().now;
+    assert_eq!(size.regions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Flash", "DRAM", "IRAM"]);
+    assert!(size.regions.iter().all(|r| r.used > 0 && r.used < r.total), "{size:?}");
+    h.run_steps(3);
+    shot(&mut h, &format!("esp8266-{name}"));
+
+    if kind.contains("C++") {
+        return;
+    }
+    for command in ["app", "bootloader", "partition-table", "size", "size-components", "size-files"] {
+        h.state_mut().idf(TaskKind::Other, command, &[command]);
+        finish_task(&mut h, command);
+    }
+    // Release mode and the monitor speed go to `sdkconfig`, and a new component is built.
+    controller_code_studio::project::set_release_in_args(&mut h.state_mut().project.as_mut().unwrap().idf_args, true);
+    let dir = h.state().dir();
+    controller_code_studio::esp8266::create_component(&dir.join("components"), "my-led").unwrap();
+    controller_code_studio::esp8266::set_monitor_baud(&dir, 115_200).unwrap();
+    h.state_mut().idf(TaskKind::Build, "build", &["reconfigure", "build"]);
+    finish_task(&mut h, "release");
+    let config = read(dir.join("sdkconfig"));
+    assert!(config.contains("CONFIG_ESPTOOLPY_MONITOR_BAUD=115200\n") && config.contains("CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE=y\n"));
+    let db = read(dir.join("build/compile_commands.json"));
+    let line = db.lines().find(|l| l.contains("\"command\"") && l.contains("main/main.c")).unwrap();
+    assert_eq!(line.split_whitespace().rfind(|w| w.starts_with("-O")), Some("-Os"), "{line}");
+    assert!(db.contains("my-led.c"));
+}
+
+#[test]
+#[ignore = "requires ESP8266_RTOS_SDK"]
+fn esp8266_c_project_builds() {
+    esp8266_builds("plain", "Empty C project");
+}
+
+#[test]
+#[ignore = "requires ESP8266_RTOS_SDK"]
+fn esp8266_cpp_project_builds() {
+    esp8266_builds("plus", "Empty C++ project");
+}
+
+#[test]
+#[ignore = "requires ESP8266_RTOS_SDK"]
+fn esp8266_templates_compile() {
+    let t = tempfile::tempdir().unwrap();
+    let h = with_esp8266(t.path(), "templates", "Empty C++ project");
+    build_templates(h, Family::Esp8266);
+}
+
+#[test]
+#[ignore = "requires ESP8266_RTOS_SDK"]
+fn esp8266_partition_rules_match_and_menuconfig_ends() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_esp8266(t.path(), "config", "Empty C project");
+    compare_partition_rules(&h.state().env.clone().unwrap(), "CONFIG_IDF_TARGET=\"esp8266\"\n");
+
+    let text = |h: &H| h.state().task.as_ref().unwrap().term.text();
+    for change in [false, true] {
+        h.state_mut().idf(TaskKind::Menuconfig, "menuconfig", &["menuconfig"]);
+        wait(&mut h, "menuconfig", 120, |h| text(h).contains("Component config"));
+        h.run_steps(5);
+        shot(&mut h, "esp8266-menuconfig");
+        let before = read(h.state().dir().join("sdkconfig"));
+        // Into the first submenu with the compiler name.
+        h.key_press(Key::Enter);
+        h.run_steps(20);
+        if change {
+            h.state_mut().task.as_ref().unwrap().term.write(b"\r");
+            h.run_steps(20);
+            h.event(egui::Event::Text("x".into()));
+            h.key_press(Key::Enter);
+            h.run_steps(20);
+        }
+        shot(&mut h, &format!("esp8266-menuconfig-{change}"));
+        h.state_mut().close_menuconfig();
+        // The first time this version asks also without changes, because another tool has written `sdkconfig`.
+        wait(&mut h, "question about saving", 15, |h| text(h).contains("save your new configuration"));
+        shot(&mut h, "esp8266-menuconfig-save");
+        if !change {
+            h.key_press(Key::Tab);
+            h.run_steps(5);
+        }
+        h.key_press(Key::Enter);
+        wait(&mut h, "leaving menuconfig", 20, |h| !h.state().task_running());
+        h.run_steps(3);
+        assert!(!h.state().menuconfig_open);
+        assert_eq!(read(h.state().dir().join("sdkconfig")) != before, change);
+    }
+}
+
+/// A full installation with the button, and then the repair of a damaged one (about 500 MB).
+#[test]
+#[ignore = "downloads ESP8266_RTOS_SDK"]
+fn esp8266_online_install() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("esp8266");
+    let mut h = harness(&t.path().join("cfg"));
+    h.state_mut().sdk_dialog(Family::Esp8266);
+    if let Some(controller_code_studio::dialogs::Dialog::Idf(m)) = &mut h.state_mut().dialog {
+        m.root = root.display().to_string();
+    }
+    h.run_steps(3);
+    h.get_by_label("Install").click();
+    h.run_steps(3);
+    let own = |h: &H| h.state().family_installs(Family::Esp8266).find(|i| i.path.starts_with(&root)).cloned();
+    finish_task(&mut h, "installation");
+    assert!(h.state().task.as_ref().unwrap().term.eim_progress().fraction >= 0.9);
+    wait(&mut h, "the new version on the list", 20, |h| own(h).is_some_and(|i| i.is_finished()));
+    let sdk = own(&h).unwrap();
+    std::fs::remove_dir_all(root.join("tools/xtensa-lx106-elf")).unwrap();
+    std::fs::remove_dir_all(root.join("venv")).unwrap();
+    std::fs::remove_file(sdk.path.join("tools/idf.py")).unwrap();
+    h.state_mut().esp8266_install(&root);
+    finish_task(&mut h, "repair");
+    let env = controller_code_studio::idf::load_env(&sdk).unwrap();
+    assert!(env.has_toolchain("esp8266") && env.has_python() && env.find("clangd").is_some() && sdk.path.join("tools/idf.py").is_file());
 }

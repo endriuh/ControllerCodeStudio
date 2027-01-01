@@ -1,13 +1,12 @@
 //! A row of the project list on the start screen and its menu.
 
+use crate::idf::Family;
 use crate::settings::RecentProject;
 use egui::{Align2, Button, Color32, CornerRadius, FontId, Id, Popup, Rect, Response, Sense, Ui, pos2, vec2};
 use std::path::Path;
 
 const HEIGHT: f32 = 50.0;
 const ICON: f32 = 28.0;
-/// The project kind, the only one for now.
-pub const PLATFORM: &str = "ESP32";
 /// Colors to choose from; on the light ones in the last row the letter is dark (`letter_color`).
 const PALETTE: [u32; 24] = [
     0xC0392B, 0xC4572B, 0xA8680F, 0x8A6D1F, 0x6B7A1E, 0x2E8B57,
@@ -32,9 +31,10 @@ pub fn row(ui: &mut Ui, r: &RecentProject, color: Option<[u8; 3]>, opened: &str)
     let dir = r.path.parent().unwrap_or(&r.path);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let id = Id::unique(("project", &r.path));
+    let platform = Family::of_target(&r.target).name();
     let sense = if exists { Sense::click() } else { Sense::hover() };
     let row = ui.interact(rect, id, sense);
-    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, exists, format!("{}\n{}\n{PLATFORM}", r.name, dir.display())));
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, exists, format!("{}\n{}\n{platform}", r.name, dir.display())));
     // The dots added after the row lie above it, so they are the ones that get the click.
     let dots_rect = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(28.0, 32.0));
     let dots = ui.interact(dots_rect, id.with("menu"), Sense::click());
@@ -149,7 +149,7 @@ fn paint(ui: &Ui, rect: Rect, r: &RecentProject, color: Color32, dir: &Path, exi
     p.text(pos2(left, rect.top() + 6.0), Align2::LEFT_TOP, &r.name, FontId::proportional(16.0), name_color);
     let (note, note_color) = if exists { (opened, v.weak_text_color()) } else { (tr!("start.file_missing"), v.error_fg_color) };
     p.text(pos2(right, rect.top() + 8.0), Align2::RIGHT_TOP, note, small.clone(), note_color);
-    let platform = p.text(pos2(right, rect.bottom() - 6.0), Align2::RIGHT_BOTTOM, PLATFORM, small.clone(), v.weak_text_color());
+    let platform = p.text(pos2(right, rect.bottom() - 6.0), Align2::RIGHT_BOTTOM, Family::of_target(&r.target).name(), small.clone(), v.weak_text_color());
     let fits = |t: &str| p.layout_no_wrap(t.to_owned(), small.clone(), Color32::WHITE).size().x <= platform.left() - 16.0 - left;
     let path = shorten(&home_relative(dir, dirs::home_dir().as_deref()), fits);
     p.text(pos2(left, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, path, small, v.weak_text_color());

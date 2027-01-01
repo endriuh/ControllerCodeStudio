@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::debug::{DebugView, State, Step, UART, Var};
 use crate::icons::Icon;
-use crate::idf::Env;
+use crate::idf::{Env, Family};
 use crate::memory::{self, Memory};
 use crate::registers::{Access, Lookup, Peripheral, Values};
 use crate::shortcuts::Command;
@@ -28,12 +28,17 @@ pub fn link_combo(ui: &mut Ui, env: Option<&Env>, target: &str, link: &mut Strin
 }
 
 impl App {
+    /// ESP8266_RTOS_SDK has only a stub that answers GDB after a crash: without breakpoints, steps and resuming.
+    pub(crate) fn can_debug(&self) -> bool {
+        self.family() != Family::Esp8266
+    }
+
     /// Whether a debugger command makes sense now.
     fn debug_can(&self, c: Command) -> bool {
         let state = self.debug.as_ref().map(|s| s.state);
         let steps = self.debug.as_ref().is_some_and(|s| s.can_step());
         match c {
-            Command::Debug => self.debug.is_none() || steps,
+            Command::Debug => self.can_debug() && (self.debug.is_none() || steps),
             Command::DebugPause => state == Some(State::Running),
             Command::DebugStop => state.is_some_and(|s| s != State::Ending),
             Command::ToggleBreak => self.doc().is_some_and(|d| crate::symbols::is_code(&d.path)),
@@ -82,7 +87,7 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.add_enabled(self.debug.is_none(), Button::new(tr!("debug.attach"))).on_hover_text(tr!("debug.attach_hint")).clicked() {
+        if ui.add_enabled(self.debug.is_none() && self.can_debug(), Button::new(tr!("debug.attach"))).on_hover_text(tr!("debug.attach_hint")).clicked() {
             self.debug_attach();
             ui.close();
         }

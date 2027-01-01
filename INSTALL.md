@@ -206,4 +206,23 @@ on disk. Default installation location:
 | Linux, macOS | `~/.espressif` |
 | Windows | `C:\Espressif` |
 
+### ESP8266 (D1, D1 mini, NodeMCU)
+
+Open **Tools → ESP8266** and click **Install**. <br>The program downloads ESP8266_RTOS_SDK, its compiler, the Python packages and clangd, about 500 MB in total,
+to the `esp8266` directory inside the default location. <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
+
+- Espressif provides this compiler only for x86-64 computers.
+- On Linux and macOS MenuConfig for the ESP8266 is compiled at the first start, which requires additional programs:
+
+```sh
+# Debian, Ubuntu and derivatives
+sudo apt install build-essential flex bison gperf libncurses-dev
+# Fedora
+sudo dnf install gcc make flex bison gperf ncurses-devel
+# Arch Linux
+sudo pacman -S --needed base-devel gperf ncurses
+# macOS
+brew install flex bison gperf ncurses
+```
+
 The next steps are described in [README.md](README.md#getting-started).

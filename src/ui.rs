@@ -79,6 +79,18 @@ pub fn load_icon(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("icon", egui::ColorImage::new(half, pixels), egui::TextureOptions::LINEAR)
 }
 
+/// Buttons of the windows are larger than in the main window, where the toolbar must fit in its width.
+pub(crate) fn window_buttons(ui: &mut Ui) {
+    ui.spacing_mut().button_padding = vec2(12.0, 7.0);
+    ui.spacing_mut().interact_size.y = 26.0;
+}
+
+/// Rows of lists, of the file tree and of the status bar are closer together than ordinary buttons.
+pub(crate) fn compact_rows(ui: &mut Ui) {
+    ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+    ui.spacing_mut().interact_size.y = 20.0;
+}
+
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.style_mut_of(egui::Theme::Dark, |s| {
@@ -106,7 +118,9 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     });
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(7.0, 5.0);
-        s.spacing.button_padding = vec2(8.0, 4.0);
+        s.spacing.button_padding = vec2(8.0, 6.0);
+        // Texts next to the buttons are in the middle of their height.
+        s.spacing.interact_size.y = 24.0;
         s.url_in_tooltip = true;
     });
 }
@@ -922,6 +936,7 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
+        compact_rows(ui);
         let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
         // The right side comes first, so that long texts from the left do not overlap it.
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
@@ -1040,6 +1055,7 @@ impl App {
         });
         ui.separator();
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            compact_rows(ui);
             ui.spacing_mut().item_spacing.y = 1.0;
             // The project node is not a directory, so in `expanded` it is marked by the `.ccsproj` file.
             if self.tree_root(ui, &file, &name, 0, None) {

@@ -627,7 +627,7 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Editor>) -> Option<Box<Editor
         }
     });
     ui.add_space(6.0);
-    let height = (ui.ctx().content_rect().height() - 330.0).clamp(110.0, 380.0);
+    let height = (ui.ctx().content_rect().height() - 375.0).clamp(80.0, 380.0);
     rows(ui, &mut w, &checked, height);
     ui.add_space(4.0);
     ui.horizontal(|ui| {

@@ -217,6 +217,7 @@ pub fn open_file(app: &mut App, ui: &mut Ui, mut w: Box<OpenFile>) -> Option<Box
         ui.weak(tr!("navigate.no_files"));
     }
     ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::ui::compact_rows(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, path) in w.shown.iter().enumerate() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();

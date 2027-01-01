@@ -244,6 +244,7 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Structure>) -> Option<Box<Str
     w.selected = (w.selected + step) % count;
     let mut chosen = enter.then_some(w.selected);
     ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::ui::compact_rows(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (row, i) in w.shown.iter().map(|n| &items[*n]).enumerate() {
             let (icon, color) = i.symbol.icon();

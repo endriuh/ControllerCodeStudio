@@ -4788,6 +4788,10 @@ fn git_window_parts_are_resized() {
     h.state_mut().git(Act::Push, &p);
     git_wait(&mut h, "files to push", 6, |h| h.query_by_label("fresh.c: New file, added to Git").is_some());
     shot(&mut h, "git-push-parts");
+    // The options are on the left, and the buttons on the right with “Push” in the corner.
+    let [cancel, push] = ["Cancel", "Push"].map(|b| h.get_all_by_role_and_label(Role::Button, b).last().unwrap().rect());
+    let force = h.get_by_label_contains("Force push").rect();
+    assert!(force.right() < cancel.left() && cancel.right() < push.left() && push.height() >= 28.0, "{force:?} {cancel:?} {push:?}");
     let by = drag(&mut h, 1, egui::vec2(-70.0, 0.0));
     assert!((by.x + 70.0).abs() < 2.0, "{by:?}");
     h.get_by_label_contains("longer").click();

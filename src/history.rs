@@ -359,7 +359,7 @@ impl App {
 /// Shows the window; returns it if it is to stay open.
 pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window>> {
     ui.set_width(780.0);
-    let height = (ui.ctx().content_rect().height() - 260.0).clamp(150.0, 440.0);
+    let height = (ui.ctx().content_rect().height() - 280.0).clamp(150.0, 440.0);
     let keep = match &mut *w {
         Window::File(f) => file_window(app, ui, f, height),
         Window::Deleted { dir, files } => deleted_window(app, ui, dir, files.as_deref(), height),
@@ -380,6 +380,7 @@ fn deleted_window(app: &mut App, ui: &mut Ui, dir: &Path, files: Option<&[(PathB
         return true;
     }
     let mut chosen = None;
+    crate::ui::compact_rows(ui);
     let row = ui.spacing().interact_size.y.max(16.0 + 2.0 * ui.spacing().button_padding.y);
     // The window remembers the height from before the list was loaded, so without a minimum height the list would be cut off.
     ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show_rows(ui, row, files.len(), |ui, rows| {
@@ -440,6 +441,7 @@ fn file_window(app: &mut App, ui: &mut Ui, w: &mut FileHistory, height: f32) -> 
     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), columns, |ui| {
         ui.allocate_ui_with_layout(vec2(245.0, height), Layout::top_down(Align::Min), |ui| {
             ScrollArea::vertical().id_salt("history-versions").max_height(height).auto_shrink(false).show(ui, |ui| {
+                crate::ui::compact_rows(ui);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, v) in w.versions.iter().enumerate() {
                     let detail = RichText::new(format!("{}, {}", v.kind.label(), crate::ui::ago(v.time / 1000))).weak().small();

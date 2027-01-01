@@ -395,6 +395,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, settings_dir: &Path) -> Self {
         let mut settings = Settings::load(settings_dir);
+        esp8266::remove_old_installer(settings_dir);
         crate::lang::install(settings_dir);
         let (languages, lang_errors) = crate::lang::start(settings_dir, &mut settings.language);
         let (tx, rx) = channel();
@@ -1281,7 +1282,7 @@ impl App {
 
     /// Installs ESP8266_RTOS_SDK in the folder `root` or repairs the installation from this folder.
     pub fn esp8266_install(&mut self, root: &Path) {
-        let argv = match esp8266::installer(&self.settings.dir, root) {
+        let argv = match esp8266::installer(root) {
             Ok(a) => a,
             Err(e) => return self.toast(e, true),
         };

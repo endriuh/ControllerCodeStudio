@@ -190,6 +190,7 @@ fn commits(ui: &mut Ui, log: &Log, dark: bool, click: &mut Option<Click>) {
     let author_w = log.authors.iter().map(|a| line(ui, a.as_str(), MAX_AUTHOR, &font).size().x).fold(0.0, f32::max);
     let date_w = line(ui, "0000-00-00 00:00", f32::INFINITY, &font).size().x;
     let now = chrono::Utc::now().timestamp();
+    crate::ui::compact_rows(ui);
     let row = ui.spacing().interact_size.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical().id_salt("log").min_scrolled_height(0.0).auto_shrink(false).show_rows(ui, row, log.commits.len(), |ui, rows| {

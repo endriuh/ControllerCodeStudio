@@ -8,7 +8,7 @@ use crate::git_ui::{self, Act, Kind, Reply, Then, Window};
 use crate::highlight::Lang;
 use crate::icons::{GAP, Icon};
 use crate::text_menu::text_field;
-use crate::ui::{ACCENT, DANGER};
+use crate::ui::{ACCENT, DANGER, compact_rows};
 use egui::containers::menu::MenuButton;
 use egui::{Align, Atom, Button, Checkbox, Color32, ComboBox, CursorIcon, Layout, Rect, Role, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, vec2};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -210,9 +210,20 @@ pub(crate) fn part<T>(ui: &mut Ui, id: &str, area: Rect, add: impl FnOnce(&mut U
     add(&mut child)
 }
 
+fn button_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y
+}
+
+/// The bottom row of a window. The buttons are added from the right, so the first one is in the corner.
+fn bottom_row<T>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> T) -> T {
+    ui.add_space(10.0);
+    let row = vec2(ui.available_width(), button_height(ui));
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), add).inner
+}
+
 /// The place for the parts: all that remains above the buttons and the error.
 fn room(ui: &mut Ui, busy: bool, error: bool) -> Rect {
-    let below = ui.spacing().interact_size.y + 20.0 + if busy { 30.0 } else if error { 90.0 } else { 0.0 };
+    let below = button_height(ui) + 16.0 + if busy { 30.0 } else if error { 90.0 } else { 0.0 };
     ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - below).max(0.0)), Sense::hover()).0
 }
 
@@ -260,6 +271,7 @@ pub(crate) fn file_tree(
         }
     }
     let mut clicked = None;
+    compact_rows(ui);
     let row = ui.spacing().interact_size.y.max(16.0 + 2.0 * ui.spacing().button_padding.y);
     ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical().id_salt("git-files").min_scrolled_height(0.0).auto_shrink(false).show_rows(ui, row, lines.len(), |ui, rows| {
@@ -383,11 +395,8 @@ pub fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: b
         && !form.name.trim().is_empty()
         && !form.email.trim().is_empty()
         && (!form.selected.is_empty() || form.options.amend || i.state.is_some());
-    ui.add_space(10.0);
     let mut push = None;
-    // From the right: “Commit” is in the corner.
-    let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+    bottom_row(ui, |ui| {
         let b = Button::new(RichText::new("Commit").color(Color32::WHITE)).fill(ACCENT);
         if ui.add_enabled(ready, b).clicked() {
             push = Some(false);
@@ -594,9 +603,8 @@ pub fn push_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: boo
     });
 
     let name = form.target.trim();
-    ui.add_space(10.0);
     let mut pressed = None;
-    ui.horizontal(|ui| {
+    bottom_row(ui, |ui| {
         let b = Button::new(RichText::new("Push").color(Color32::WHITE)).fill(if form.force { DANGER } else { ACCENT });
         if ui.add_enabled(!busy && !name.is_empty(), b).clicked() {
             pressed = Some(true);
@@ -604,9 +612,11 @@ pub fn push_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: boo
         if ui.button(tr!("common.cancel")).clicked() {
             pressed = Some(false);
         }
-        ui.add_space(12.0);
-        ui.checkbox(&mut form.tags, tr!("git.push_tags"));
-        ui.checkbox(&mut form.force, "Force push (--force-with-lease)").on_hover_text(tr!("git.force_hint"));
+        // The options stay on the left.
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.checkbox(&mut form.tags, tr!("git.push_tags"));
+            ui.checkbox(&mut form.force, "Force push (--force-with-lease)").on_hover_text(tr!("git.force_hint"));
+        });
     });
     if pressed == Some(true) {
         let refs = format!("refs/heads/{}:refs/heads/{name}", i.branch);
@@ -628,13 +638,14 @@ pub fn push_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: boo
 
 /// The repository with its commits, and below them where they go.
 fn commits_part(ui: &mut Ui, root: &Path, form: &mut PushForm, i: &Info) {
-    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let row = button_height(ui) + ui.spacing().item_spacing.y;
     let whole = ui.available_rect_before_wrap();
     let at = (whole.bottom() - 2.0 * row - 4.0).max(whole.top());
     let mut chosen = None;
     part(ui, "commits", whole.with_max_y(at), |ui| {
         ui.label(if i.outgoing.is_empty() { tr!("git.nothing_to_push").to_owned() } else { tr!("git.to_push", count = i.outgoing.len()) });
         ScrollArea::vertical().id_salt("git-commits").min_scrolled_height(0.0).auto_shrink(false).show(ui, |ui| {
+            compact_rows(ui);
             ui.spacing_mut().item_spacing.y = 1.0;
             let name = root.file_name().unwrap_or_default().to_string_lossy();
             let text = format!("{name}   {} → {} : {}", i.branch, form.remote, form.target.trim());

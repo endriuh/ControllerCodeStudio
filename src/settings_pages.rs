@@ -83,6 +83,8 @@ pub fn colors(ui: &mut Ui, s: &mut Settings, dark: &mut bool) {
     ui.add_space(8.0);
     let dark = *dark;
     with_preview(ui, s, dark, true, |ui, s| {
+        // The whole list fits in the window.
+        crate::ui::compact_rows(ui);
         Grid::new("colors").num_columns(3).spacing([12.0, 7.0]).show(ui, |ui| {
             for paint in Colors::LIST {
                 let mut rgb = s.colors.rgb(paint, dark);

@@ -337,7 +337,10 @@ fn modal<T>(ui: &Ui, id: &str, frame: egui::Frame, content: impl FnOnce(&mut Ui)
     ui.data_mut(|d| d.remove_temp::<egui::Vec2>(drag));
     let mut window = Modal::new(egui::Id::unique(id)).frame(frame);
     window.area = window.area.anchor(egui::Align2::CENTER_CENTER, offset);
-    let r = window.show(ui.ctx(), content);
+    let r = window.show(ui.ctx(), |ui| {
+        crate::ui::window_buttons(ui);
+        content(ui)
+    });
     // While dragging we remember the position from before the limit, so that the window does not come off the pointer.
     let moved = ui.data_mut(|d| d.remove_temp::<egui::Vec2>(drag)).map_or(offset, |by| wanted + by);
     if moved != wanted {

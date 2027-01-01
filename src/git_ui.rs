@@ -1496,6 +1496,7 @@ pub(crate) fn missing(app: &mut App, ui: &mut Ui, i: &Info, path: &Path) -> bool
 fn branches_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool) -> bool {
     let Kind::Branches { selected, force } = &mut w.kind else { return false };
     ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::ui::compact_rows(ui);
         for (head, list) in [(tr!("git.local"), &i.branches), (tr!("git.remote_branches"), &i.remote_branches)] {
             if list.is_empty() {
                 continue;

@@ -14,6 +14,7 @@ pub const DOCS: &str = "https://docs.espressif.com/projects/esp8266-rtos-sdk/en/
 pub const MONITOR_BAUDS: [u32; 7] = [9600, 57_600, 74_880, 115_200, 230_400, 921_600, 2_000_000];
 
 const INSTALLER: &str = include_str!("esp8266_install.py");
+const SCRIPT: &str = "esp8266_install.py";
 const STATE: &str = "ccs-install.json";
 
 /// A board from the list in the new project window. The chip is the same everywhere, only the flash size differs.
@@ -102,15 +103,21 @@ pub fn version(sdk: &Path) -> Option<String> {
     Some(format!("v{}.{}.{}", get("ESP_IDF_VERSION_MAJOR")?, get("ESP_IDF_VERSION_MINOR")?, get("ESP_IDF_VERSION_PATCH")?))
 }
 
-/// The command that installs or repairs the SDK in the folder `root`. The installer is a Python script kept next to the settings.
-pub fn installer(settings_dir: &Path, root: &Path) -> Result<Vec<String>, String> {
+/// The command that installs or repairs the SDK in the folder `root`. The installer is a Python script kept in the same folder.
+pub fn installer(root: &Path) -> Result<Vec<String>, String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let python = ["python3", "python"].iter().find_map(|p| idf::find_in(&path, p)).ok_or(tr!("esp8266.no_python"))?;
-    let script = settings_dir.join("esp8266_install.py");
-    std::fs::create_dir_all(settings_dir)
+    let script = root.join(SCRIPT);
+    std::fs::create_dir_all(root)
         .and_then(|()| write_atomic(&script, INSTALLER.as_bytes()))
         .map_err(|error| tr!("file.save_failed", file = script.display(), error))?;
-    Ok([&python, &script, &root.to_owned()].map(|p| p.to_string_lossy().into_owned()).into())
+    // With `-I` Python does not look for modules in the folder of the script, where the user may have other files.
+    Ok([&python, Path::new("-I"), &script, root].map(|p| p.to_string_lossy().into_owned()).into())
+}
+
+/// Older versions kept the installer next to the settings.
+pub fn remove_old_installer(settings_dir: &Path) {
+    let _ = std::fs::remove_file(settings_dir.join(SCRIPT));
 }
 
 /// The environment of an installation made by the program. `None` for another directory: that one has its own `export.sh`.
@@ -200,6 +207,18 @@ pub fn create_component(parent: &Path, name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_is_in_the_installation_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("esp8266");
+        let command = installer(&root).unwrap();
+        let script = root.join(SCRIPT);
+        assert_eq!(command[1..], ["-I".to_owned(), script.display().to_string(), root.display().to_string()]);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), INSTALLER);
+        remove_old_installer(&root);
+        assert!(!script.exists());
+    }
 
     fn write(path: PathBuf, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

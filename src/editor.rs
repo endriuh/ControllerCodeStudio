@@ -100,7 +100,7 @@ impl GitLines {
     }
 }
 
-/// A breakpoint shown in place of the line number.
+/// A breakpoint shown to the left of the line number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreakMark {
     pub id: u64,
@@ -767,7 +767,10 @@ pub fn show(
     // After the numbers there are signs of class functions and folding. Plain text has no room for them.
     let fold_w = if matches!(lang, Lang::C | Lang::Json) || !doc.blocks.list.is_empty() { 14.0 } else { 0.0 };
     let member_w = if doc.blocks.members.is_empty() { 0.0 } else { 16.0 };
-    let gutter_w = digits as f32 * char_w + 26.0 + fold_w + member_w;
+    // Breakpoints have their own column at the left edge, so that they cover neither the line number nor the light bulb.
+    let has_breaks = crate::symbols::is_code(&doc.path);
+    let break_w = if has_breaks { 16.0 } else { 0.0 };
+    let gutter_w = break_w + digits as f32 * char_w + 26.0 + fold_w + member_w;
     let body = Rect::from_min_max(pos2(full.left() + gutter_w, full.top()), full.max);
     let bg = background(opts.dark);
     ui.painter().rect_filled(full, 0.0, bg);
@@ -1114,10 +1117,11 @@ pub fn show(
     if let Some((y, color)) = &stopped {
         gp.rect_filled(Rect::from_x_y_ranges(gutter.x_range(), y.clone()), 0.0, *color);
     }
-    // Line numbers accept clicks only in code; on the left there is room for the light bulb, and on the right for change marks.
+    // The breakpoint column and the line numbers accept clicks only in code. Between them there is room for the light bulb, and on the
+    // right for change marks.
     let edge = gutter.right() - fold_w - member_w;
-    let numbers = Rect::from_x_y_ranges(gutter.left() + 14.0..=edge - 9.0, gutter.y_range());
-    let clicks = crate::symbols::is_code(&doc.path).then(|| {
+    let numbers = Rect::from_x_y_ranges(gutter.left()..=edge - 9.0, gutter.y_range());
+    let clicks = has_breaks.then(|| {
         let r = ui.interact(numbers, id.with("breakpoints"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tr!("debug.breaks")));
         r
@@ -1125,6 +1129,7 @@ pub fn show(
     let pointed = clicks.as_ref().and_then(egui::Response::hover_pos).map(|p| p.y);
     let break_line = clicks.filter(egui::Response::clicked).and_then(|r| r.interact_pointer_pos()).map(|p| p.y);
     let line_fixes = doc.line_fixes();
+    let hint_x = gutter.left() + break_w + 7.0;
     let mut number = 1;
     let mut new_line = true;
     let mut bulb = None;
@@ -1151,30 +1156,22 @@ pub fn show(
             }
             let mark = doc.breaks.iter().find(|b| b.line + 1 == number);
             if mark.is_some() || here(pointed) {
-                // The breakpoint replaces the line number, so it needs no place of its own.
                 let red = severity_color(Severity::Error, opts.dark);
-                let (center, radius) = (pos2(edge - 18.0, y + line_h / 2.0), (line_h * 0.32).min(7.0));
+                let (center, radius) = (pos2(gutter.left() + break_w / 2.0, y + line_h / 2.0), (line_h * 0.32).min(7.0));
                 match mark {
                     Some(b) if b.active => gp.circle_filled(center, radius, red),
                     Some(_) => gp.circle_stroke(center, radius, Stroke::new(1.5, red)),
                     None => gp.circle_filled(center, radius, red.gamma_multiply(0.35)),
                 };
-            } else {
-                gp.text(
-                    pos2(edge - 12.0, y + line_h / 2.0),
-                    egui::Align2::RIGHT_CENTER,
-                    number,
-                    font.clone(),
-                    color,
-                );
             }
+            gp.text(pos2(edge - 12.0, y + line_h / 2.0), egui::Align2::RIGHT_CENTER, number, font.clone(), color);
             // A folded block also reports errors from the hidden lines.
             let lines = number - 1..block.filter(|b| b.1).map_or(number, |b| b.0.last);
             let worst = doc.diagnostics.iter().filter(|d| lines.contains(&d.line)).map(|d| d.severity).min();
             if current && !line_fixes.is_empty() {
                 bulb = Some(y);
             } else if let Some(s) = worst {
-                gp.circle_filled(pos2(gutter.left() + 7.0, y + line_h / 2.0), 3.5, severity_color(s, opts.dark));
+                gp.circle_filled(pos2(hint_x, y + line_h / 2.0), 3.5, severity_color(s, opts.dark));
             }
         }
         new_line = row.ends_with_newline;
@@ -1248,7 +1245,7 @@ pub fn show(
     }
 
     let mut fix_menu = false;
-    let bulb = bulb.map(|y| Rect::from_center_size(pos2(gutter.left() + 7.0, y + line_h / 2.0), vec2(13.0, 13.0)));
+    let bulb = bulb.map(|y| Rect::from_center_size(pos2(hint_x, y + line_h / 2.0), vec2(13.0, 13.0)));
     if let Some(rect) = bulb.filter(|r| gutter.contains_rect(*r)) {
         let mut hint = tr!("menu.quick_fixes").to_owned();
         let keys = opts.shortcuts.label(Command::QuickFix);

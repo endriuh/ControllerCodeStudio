@@ -2031,6 +2031,19 @@ fn breakpoints_in_the_editor() {
     click_line(&mut h, 7);
     assert_eq!(break_lines(&h), [7]);
     shot(&mut h, "breakpoints");
+    // The dot stands to the left of the line number and does not replace it.
+    let shapes: Vec<_> = h.output().shapes.iter().map(|s| &s.shape).collect();
+    let dot = shapes.iter().find_map(|s| match s {
+        egui::Shape::Circle(c) if c.radius > 5.0 => Some(c.visual_bounding_rect()),
+        _ => None,
+    });
+    let dot = dot.expect("no breakpoint dot");
+    let number = shapes.iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == "7" => Some(t.visual_bounding_rect()),
+        _ => None,
+    });
+    let number = number.expect("no line number");
+    assert!(dot.right() < number.left() && number.y_range().contains(dot.center().y), "{dot:?} {number:?}");
     // A breakpoint sticks to its line also after the text is changed by another command and by the user.
     let i = h.state().active;
     let text = h.state().docs[i].text.replace("static int", "// a\n// b\nstatic int");

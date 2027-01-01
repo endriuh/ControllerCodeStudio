@@ -3677,6 +3677,11 @@ fn file_icons_in_tree_and_tabs() {
     let file = h.get_by_label("    components").rect();
     let arrow = 10.0 + h.ctx.global_style().spacing.icon_spacing;
     assert!((folder.width() - file.width() - arrow).abs() < 0.5, "{folder:?} {file:?}");
+    // 3 points on both sides of the icon and the name.
+    let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    let name = h.ctx.fonts_mut(|f| f.layout_no_wrap("components".into(), font, egui::Color32::WHITE).size().x);
+    let content = 16.0 + h.ctx.global_style().spacing.icon_spacing + name;
+    assert!((file.width() - content - 6.0).abs() < 1.0, "{file:?} {content}");
     shot(&mut h, "icons-dark");
     h.get_by_label("Light theme").click();
     h.run_steps(5);

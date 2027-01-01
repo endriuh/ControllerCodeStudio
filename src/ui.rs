@@ -2090,6 +2090,8 @@ pub fn note_terminal(ui: &Ui, r: &egui::Response, focus: bool) {
 /// A row of the file tree: the expanding arrow (`open`), an icon and a name. A file has no arrow and no empty place for it.
 fn tree_button(ui: &mut Ui, active: bool, open: Option<bool>, icon: Icon, name: RichText, wrap: egui::TextWrapMode) -> egui::Response {
     const ARROW: egui::Vec2 = vec2(10.0, 10.0);
+    // Both callers give a separate `Ui` for the row, so the other buttons keep their padding.
+    ui.spacing_mut().button_padding.x = 3.0;
     let mut atoms = egui::Atoms::new((icon.atom(), name.clone().atom_shrink(true)));
     let state = if let Some(open) = open {
         let arrow = if open { Icon::DOWN } else { Icon::RIGHT };

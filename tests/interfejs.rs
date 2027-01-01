@@ -5073,6 +5073,35 @@ fn build_templates(mut h: H, family: Family) {
 }
 
 #[test]
+fn deleting_a_file_keeps_the_open_one_selected() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let p = std::fs::canonicalize(p).unwrap();
+    let files = ["a.c", "b.c", "c.c"].map(|f| p.join("main").join(f));
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().docs.clear();
+    for f in &files {
+        std::fs::write(f, "int x;\n").unwrap();
+        assert!(h.state_mut().open_file(f));
+    }
+    h.state_mut().active = 1;
+    h.state_mut().dialog = Some(controller_code_studio::dialogs::Dialog::Delete(files[0].clone()));
+    h.run_steps(3);
+    button(&mut h, "Delete");
+    h.run_steps(3);
+    assert!(!files[0].exists());
+    assert_eq!((h.state().docs.len(), &h.state().docs[h.state().active].path), (2, &files[1]));
+
+    // A late answer with the environment must not reach a closed project.
+    h.state_mut().load_env();
+    assert!(h.state_mut().close_project() && !h.state().env_loading);
+    h.run_steps(60);
+    assert!(h.state().env.is_none());
+}
+
+#[test]
 fn local_history_restores_previous_and_deleted_files() {
     use controller_code_studio::{dialogs::Dialog, history::{Kind, Window}};
     let t = tempfile::tempdir().unwrap();

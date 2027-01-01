@@ -43,7 +43,11 @@ impl Case {
         if self == Self::Snake {
             return words.join("_");
         }
-        let capital = |w: &String| w[..1].to_ascii_uppercase() + &w[1..];
+        // The first letter may be longer than one byte.
+        let capital = |w: &String| {
+            let mut w = w.chars();
+            w.next().into_iter().flat_map(char::to_uppercase).chain(w).collect::<String>()
+        };
         words.iter().enumerate().map(|(i, w)| if i == 0 && self != Self::Pascal { w.clone() } else { capital(w) }).collect()
     }
 }
@@ -333,6 +337,7 @@ mod tests {
         for (kind, name, new) in [
             ("variable", "led_count", Some("ledCount")), ("member", "LedCount", Some("ledCount")), ("parameter", "isenabled", Some("isEnabled")),
             ("variable", "ledCount", None), ("variable", "MAX_LED", None), ("variable", "s_led", None), ("variable", "url", None),
+            ("variable", "led_żółw", Some("ledŻółw")),
             ("function", "ledOn", Some("led_on")), ("method", "set_led", None), ("function", "app_main", None),
             ("class", "led_driver", Some("LedDriver")), ("struct", "led_t", Some("Led_t")), ("class", "HTTPServer", None),
         ] {

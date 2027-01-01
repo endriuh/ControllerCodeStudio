@@ -15,6 +15,7 @@ use crate::snippets;
 use crate::symbols::{self, Location, word_at};
 use crate::terminal::{Problem, Severity, Terminal};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -735,6 +736,7 @@ impl App {
         self.shell = None;
         self.env = None;
         self.env_error = None;
+        self.env_loading = false;
         self.build_problems.clear();
         self.lookup = None;
         self.search = Search::default();
@@ -811,6 +813,7 @@ impl App {
         self.env = None;
         self.env_error = None;
         self.shell = None;
+        self.env_loading = false;
         self.stop_lsp();
         let Some(inst) = self.installation().cloned() else {
             self.env_error = Some(match self.project.as_ref().and_then(|p| p.idf_path.as_ref()) {
@@ -892,6 +895,11 @@ impl App {
                 return;
             }
         }
+        self.forget_doc(i);
+    }
+
+    /// Closes the file without saving it.
+    pub fn forget_doc(&mut self, i: usize) {
         let d = self.docs.remove(i);
         if d.synced.is_some()
             && let Some(l) = &self.lsp
@@ -1400,7 +1408,7 @@ impl App {
             self.analyze_again();
         }
         let mtime = changed("build/compile_commands.json");
-        if mtime.is_none() || (mtime == self.db_mtime && self.lsp.is_some()) || mtime == self.db_mtime {
+        if mtime.is_none() || mtime == self.db_mtime {
             return;
         }
         self.db_mtime = mtime;
@@ -2015,16 +2023,16 @@ impl App {
         }
         let warnings = &self.settings.warnings;
         let own_names = self.own_names;
-        let doc = self.docs.iter_mut().find(|d| d.path == path);
-        let text = match &doc {
+        let doc = self.docs.iter().position(|d| d.path == path);
+        let text = match doc.map(|i| &self.docs[i]) {
             Some(d) => {
                 // Diagnostics of an older version would have shifted positions.
                 if p["version"].as_i64().is_some_and(|v| v != d.rev) {
                     return;
                 }
-                d.text.clone()
+                Cow::Borrowed(d.text.as_str())
             }
-            None => std::fs::read_to_string(&path).unwrap_or_default(),
+            None => Cow::Owned(std::fs::read_to_string(&path).unwrap_or_default()),
         };
         let mut quick = vec![];
         let list: Vec<_> = p["diagnostics"]
@@ -2066,7 +2074,7 @@ impl App {
                 })
             })
             .collect();
-        if let Some(d) = doc {
+        if let Some(d) = doc.map(|i| &mut self.docs[i]) {
             d.diagnostics.clone_from(&list);
             d.set_quick(quick);
         }
@@ -2776,7 +2784,8 @@ impl App {
                 }
             }
             Msg::Env(path, r) => {
-                if self.installation().is_none_or(|i| i.path != path) {
+                // The project could have been closed or changed in the meantime.
+                if self.project.is_none() || self.installation().is_none_or(|i| i.path != path) {
                     return;
                 }
                 self.env_loading = false;
@@ -2972,8 +2981,7 @@ impl App {
             d.save()
         } else if gone {
             d.keep();
-            self.docs.remove(i);
-            self.active = self.active.min(self.docs.len().saturating_sub(1));
+            self.forget_doc(i);
             Ok(())
         } else {
             d.reload()

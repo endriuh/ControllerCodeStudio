@@ -269,9 +269,12 @@ fn project_call(cmake: &str) -> Option<std::ops::Range<usize>> {
         let rest = trimmed[7..].trim_start();
         let Some(args) = rest.strip_prefix('(') else { continue };
         let args_off = start + indent + trimmed.len() - args.len();
-        let lead = args.len() - args.trim_start().len();
+        let mut lead = args.len() - args.trim_start().len();
+        // The name may be in quotes, which stay when it is replaced.
+        let quoted = args[lead..].starts_with('"');
+        lead += usize::from(quoted);
         let len = args[lead..]
-            .find(|c: char| c.is_whitespace() || c == ')')
+            .find(|c: char| if quoted { c == '"' } else { c.is_whitespace() || c == ')' })
             .unwrap_or(args.len() - lead);
         return (len > 0).then_some(args_off + lead..args_off + lead + len);
     }
@@ -473,6 +476,22 @@ mod tests {
         assert_eq!(Project::open(p.dir()).unwrap(), p);
         // The second time an existing project must not be overwritten.
         assert!(create(idf.path(), &Source::TemplateC, out.path(), "blinking", "esp32").is_err());
+    }
+
+    #[test]
+    fn name_from_project_call() {
+        for (text, name) in [
+            ("project(a)", "a"),
+            ("PROJECT( b C CXX)", "b"),
+            ("# project(x)\nproject(\n", ""),
+            ("project(\"c-1\")", "c-1"),
+            ("project( \"d\" C)", "d"),
+        ] {
+            assert_eq!(project_name(text).unwrap_or_default(), name, "{text}");
+        }
+        let mut text = "project(\"old\")\n".to_owned();
+        text.replace_range(project_call(&text).unwrap(), "new");
+        assert_eq!(text, "project(\"new\")\n");
     }
 
     #[test]

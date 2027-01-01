@@ -503,7 +503,9 @@ pub fn renamed_includes(
                     let found = search.get_or_insert_with(|| dirs(file)).iter().map(|d| normalized(&d.join(path))).find(|p| p.is_file());
                     found.or_else(|| (candidates.len() == 1).then(|| candidates[0].clone()))?
                 };
-                Some(line.replacen(path, &renamed_path(path, &target, from, new)?, 1))
+                // By position: the same text may also occur earlier, in the word `include`.
+                let at = line.find(spec)? + 1;
+                Some(format!("{}{}{}", &line[..at], renamed_path(path, &target, from, new)?, &line[at + path.len()..]))
             });
             count += usize::from(edit.is_some());
             changed.push_str(edit.as_deref().unwrap_or(line));
@@ -597,14 +599,14 @@ pub fn find_text(text: &str, query: &str, case: bool, word: bool) -> Vec<std::op
     }
     let b = text.as_bytes();
     let q = query.as_bytes();
-    let hits: Vec<usize> = if case {
-        text.match_indices(query).map(|(i, _)| i).collect()
+    let hits: Vec<std::ops::Range<usize>> = if case {
+        text.match_indices(query).map(|(i, m)| i..i + m.len()).collect()
     } else if query.is_ascii() {
         let mut out = vec![];
         let mut i = 0;
         while i + q.len() <= b.len() {
             if b[i..i + q.len()].eq_ignore_ascii_case(q) {
-                out.push(i);
+                out.push(i..i + q.len());
                 i += q.len();
             } else {
                 i += 1;
@@ -614,17 +616,27 @@ pub fn find_text(text: &str, query: &str, case: bool, word: bool) -> Vec<std::op
     } else {
         // Non-ASCII letters: we compare character by character, because changing the case may change the length.
         let ql: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-        text.char_indices()
-            .filter(|(i, _)| {
-                let mut t = text[*i..].chars().flat_map(char::to_lowercase);
-                ql.iter().all(|c| t.next() == Some(*c))
-            })
-            .map(|(i, _)| i)
-            .collect()
+        let found = |start: usize| {
+            let mut left = ql.as_slice();
+            for (i, c) in text[start..].char_indices() {
+                for l in c.to_lowercase() {
+                    left = left.strip_prefix(&[l])?;
+                }
+                if left.is_empty() {
+                    return Some(start..start + i + c.len_utf8());
+                }
+            }
+            None
+        };
+        let mut out: Vec<std::ops::Range<usize>> = vec![];
+        for (i, _) in text.char_indices() {
+            if out.last().is_none_or(|r| r.end <= i) {
+                out.extend(found(i));
+            }
+        }
+        out
     };
-    let n = query.chars().count();
     hits.into_iter()
-        .map(|i| i..i + text[i..].chars().take(n).map(char::len_utf8).sum::<usize>())
         .filter(|r| {
             !word
                 || ((r.start == 0 || !is_ident(b[r.start - 1]))
@@ -1039,6 +1051,9 @@ mod tests {
     #[test]
     fn text_search() {
         assert_eq!(find_text("Żółw żÓŁW", "żółw", false, false).len(), 2);
+        // The results must not overlap, because all of them can be replaced.
+        let found = find_text("ąąą", "Ąą", false, false);
+        assert_eq!((found.len(), found[0].clone()), (1, 0..4));
         assert_eq!(find_text("led LED led2", "led", false, true).len(), 2);
         assert_eq!(find_text("led LED", "led", true, false).len(), 1);
     }
@@ -1106,6 +1121,10 @@ mod tests {
         let v = run("main/drv", "io", vec![]);
         assert_eq!(v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["app/app.c", "main/main.c"]);
         assert!(v[0].1.contains("\"io/pin.h\"") && v[1].1.contains("<io/pin.h>"));
+        // The name of the header is also a part of the word `include`.
+        std::fs::write(p("main/in"), "").unwrap();
+        std::fs::write(p("main/b.c"), "#include \"in\"\n").unwrap();
+        assert_eq!(run("main/in", "out", vec![]), [("main/b.c".into(), "#include \"out\"\n".into(), 1)]);
     }
 
     #[test]

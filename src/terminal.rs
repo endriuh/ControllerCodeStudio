@@ -934,7 +934,15 @@ pub fn strip_ansi(line: &[u8]) -> String {
                     while it.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
                 }
                 Some(']') => {
-                    while it.next().is_some_and(|c| c != '\x07' && c != '\x1b') {}
+                    let end = it.find(|c| matches!(c, '\x07' | '\x1b'));
+                    // The sequence may also end with `ESC \`.
+                    if end == Some('\x1b') {
+                        it.next_if_eq(&'\\');
+                    }
+                }
+                // For example the choice of a character set: `ESC ( B`.
+                Some(' '..='/') => {
+                    while it.next().is_some_and(|c| (' '..='/').contains(&c)) {}
                 }
                 _ => {}
             },
@@ -1003,6 +1011,11 @@ mod tests {
         assert_eq!(p.message, "expected ';'");
         assert_eq!(parse_problem("a.c:3: warning: x", &root).unwrap().line, 3);
         assert!(parse_problem("ninja: error: loading", &root).is_none());
+    }
+
+    #[test]
+    fn terminal_codes_leave_no_characters() {
+        assert_eq!(strip_ansi(b"\x1b]0;title\x07a\x1b]8;;file:///x\x1b\\b\x1b(B\x1b[mc\x1b=d\\"), "abcd\\");
     }
 
     #[cfg(unix)]

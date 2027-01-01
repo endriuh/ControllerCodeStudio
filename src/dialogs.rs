@@ -1419,8 +1419,9 @@ fn delete(app: &mut App, ui: &mut Ui, path: PathBuf) -> Next {
             app.tree_cache.clear();
             match r {
                 Ok(()) => {
-                    app.docs.retain(|d| !d.path.starts_with(&path));
-                    app.active = app.active.min(app.docs.len().saturating_sub(1));
+                    while let Some(i) = app.docs.iter().position(|d| d.path.starts_with(&path)) {
+                        app.forget_doc(i);
+                    }
                     app.remove_from_cmake(&path);
                 }
                 Err(e) => app.toast(tr!("delete.failed", error = e), true),

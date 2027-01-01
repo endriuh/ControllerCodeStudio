@@ -841,18 +841,19 @@ impl App {
             }
             ui.separator();
             ui.label(tr!("toolbar.chip"));
-            let mut targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
-            // The other family is at the end, if its SDK is installed.
-            for f in Family::ALL.into_iter().filter(|f| *f != p.family()) {
-                targets.extend(self.default_installation(f).map(|i| idf::targets(&i.path)).unwrap_or_default());
-            }
             let mut chosen = None;
             ui.add_enabled_ui(free, |ui| {
                 ComboBox::from_id_salt("chip").width(0.0).selected_text(idf::target_label(&p.target)).show_ui(ui, |ui| {
-                    for (t, preview) in &targets {
-                        let label = idf::target_label(t) + if *preview { tr!("common.preview") } else { "" };
-                        if ui.selectable_label(*t == p.target, label).clicked() && *t != p.target {
-                            chosen = Some(t.clone());
+                    // The chips are read from a file of the SDK, so only when the list is open.
+                    let mut targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
+                    // The other family is at the end, if its SDK is installed.
+                    for f in Family::ALL.into_iter().filter(|f| *f != p.family()) {
+                        targets.extend(self.default_installation(f).map(|i| idf::targets(&i.path)).unwrap_or_default());
+                    }
+                    for (t, preview) in targets {
+                        let label = idf::target_label(&t) + if preview { tr!("common.preview") } else { "" };
+                        if ui.selectable_label(t == p.target, label).clicked() && t != p.target {
+                            chosen = Some(t);
                         }
                     }
                 });
@@ -1893,8 +1894,7 @@ fn family_buttons(ui: &mut Ui) -> Option<Family> {
     Family::ALL.into_iter().filter(|f| ui.add(item(f)).clicked()).last()
 }
 
-/// Remembers the identifier of the console, so that the keyboard shortcuts of the IDE do not interfere with it. The stage description is
-/// in a separate row, so as not to cover the progress bar.
+/// The stage description is in a separate row, so as not to cover the progress bar.
 fn task_stage(ui: &mut Ui, stage: Option<(String, f32)>) {
     if let Some((text, left)) = stage {
         ui.horizontal(|ui| {
@@ -1977,6 +1977,7 @@ fn clear_button(ui: &mut Ui, t: &crate::terminal::Terminal) -> bool {
     ui.add_enabled(t.can_clear(), Button::new(tr!("console.clear"))).on_hover_text(tr!("console.clear_hint")).clicked()
 }
 
+/// Remembers the identifier of the console, so that the keyboard shortcuts of the IDE do not interfere with it.
 pub fn note_terminal(ui: &Ui, r: &egui::Response, focus: bool) {
     if focus {
         r.request_focus();

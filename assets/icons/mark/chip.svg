@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <path fill="none" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" d="M5.3 1.2v2M8 1.2v2M10.7 1.2v2M5.3 12.8v2M8 12.8v2M10.7 12.8v2M1.2 5.3h2M1.2 8h2M1.2 10.7h2M12.8 5.3h2M12.8 8h2M12.8 10.7h2"/>
-  <path fill="#FFFFFF" fill-rule="evenodd" d="M4.9 2.8h6.2a2.1 2.1 0 0 1 2.1 2.1v6.2a2.1 2.1 0 0 1-2.1 2.1H4.9a2.1 2.1 0 0 1-2.1-2.1V4.9a2.1 2.1 0 0 1 2.1-2.1zM6.4 5.2v5.6L11 8z"/>
+  <!-- The edges lie on whole pixels, so the pins stay sharp. -->
+  <path fill="#FFFFFF" d="M4 0h1v15H4zM7 0h1v15H7zM10 0h1v15h-1zM0 4h15v1H0zM0 7h15v1H0zM0 10h15v1H0z"/>
+  <rect x="3" y="3" width="9" height="9" rx=".8" fill="#FFFFFF"/>
 </svg>

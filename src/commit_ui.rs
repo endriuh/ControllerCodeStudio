@@ -4,7 +4,7 @@ use crate::app::{App, Msg};
 use crate::dialogs::Dialog;
 use crate::diff_view::Diff;
 use crate::git::{self, Change, Commit, CommitOptions, Info};
-use crate::git_ui::{self, Act, BLUE, GREEN, Kind, Reply, Then, Window};
+use crate::git_ui::{self, Act, Kind, Reply, Then, Window};
 use crate::highlight::Lang;
 use crate::icons::{GAP, Icon};
 use crate::text_menu::text_field;
@@ -308,13 +308,14 @@ pub(crate) fn file_tree(
                     }
                     let name = c.path.rsplit('/').next().unwrap_or_default();
                     let on = shown == Some(c.path.as_str());
-                    let mut text = RichText::new(format!("{}  {name}", c.letter()));
-                    if !on {
-                        text = text.color(git_ui::change_color(ui, c));
-                    }
+                    let hint = git_ui::change_hint(c.letter());
+                    let text = RichText::new(name).color(git_ui::change_color(ui, c.letter(), on));
                     // The empty space on the right keeps the name on the left.
                     let b = Button::selectable(on, (Icon::file(name).atom(), text, Atom::grow())).truncate();
-                    if ui.add(b.min_size(vec2(ui.available_width(), 0.0))).on_hover_text(format!("{}\n{}: {}", c.path, c.letter(), git_ui::change_hint(c.letter()))).clicked() {
+                    let r = ui.add(b.min_size(vec2(ui.available_width(), 0.0))).on_hover_text(format!("{}\n{hint}", c.path));
+                    // A screen reader cannot tell the color.
+                    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, format!("{name}: {hint}")));
+                    if r.clicked() {
                         clicked = Some(c.path.clone());
                     }
                 }
@@ -384,7 +385,9 @@ pub fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: b
         && (!form.selected.is_empty() || form.options.amend || i.state.is_some());
     ui.add_space(10.0);
     let mut push = None;
-    ui.horizontal(|ui| {
+    // From the right: “Commit” is in the corner.
+    let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         let b = Button::new(RichText::new("Commit").color(Color32::WHITE)).fill(ACCENT);
         if ui.add_enabled(ready, b).clicked() {
             push = Some(false);
@@ -449,8 +452,7 @@ fn files_part(app: &mut App, ui: &mut Ui, root: &Path, form: &mut CommitForm, i:
             let color = ui.visuals().text_color();
             Icon::BRANCH.label(ui, color, branch).on_hover_text(root.display().to_string());
             let count = |letter| i.changes.iter().filter(|c| c.letter() == letter).count();
-            let (warn, error) = (ui.visuals().warn_fg_color, ui.visuals().error_fg_color);
-            for (letter, color) in [('M', BLUE), ('A', GREEN), ('?', ui.visuals().weak_text_color()), ('D', warn), ('!', error)] {
+            for letter in ['M', 'A', '?', 'D', '!'] {
                 let count = count(letter);
                 if count > 0 {
                     let text = match letter {
@@ -461,7 +463,7 @@ fn files_part(app: &mut App, ui: &mut Ui, root: &Path, form: &mut CommitForm, i:
                         _ => tr!("git.count_conflicts", count),
                     };
                     ui.add_space(6.0);
-                    ui.colored_label(color, text).on_hover_text(format!("{letter}: {}", git_ui::change_hint(letter)));
+                    ui.colored_label(git_ui::change_color(ui, letter, false), text).on_hover_text(git_ui::change_hint(letter));
                 }
             }
         });

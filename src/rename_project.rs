@@ -400,6 +400,8 @@ impl App {
                     self.dialog = None;
                 }
                 self.settings.project_moved(old, &r.project);
+                // Without them the project just opens its main file.
+                let _ = crate::workspace::moved(&self.settings.dir, old, &r.project.file);
                 self.save_settings();
                 self.toast(tr!("rename_project.done", name = r.project.name, count = r.files), false);
                 for w in r.warnings {

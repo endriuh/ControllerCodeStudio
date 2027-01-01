@@ -4345,8 +4345,8 @@ fn git_history_is_divided_into_parts() {
     h.state_mut().git(Act::Log, &p);
     git_wait(&mut h, "history", 6, |h| h.query_by_label("five").is_some());
     h.get_by_label("five").click();
-    git_wait(&mut h, "files", 6, |h| h.query_by_label("M  led.h").is_some());
-    h.get_by_label("M  main.c").click();
+    git_wait(&mut h, "files", 6, |h| h.query_by_label("led.h: Modified file").is_some());
+    h.get_by_label("main.c: Modified file").click();
     git_wait(&mut h, "differences", 6, |h| h.query_by_label("static int counter = 5;").is_some());
     shot(&mut h, "git-history-parts");
     // In a single column the deleted line is above the added one.
@@ -4495,7 +4495,7 @@ fn git_menus_work_for_files() {
     shot(&mut h, "git-file-menu");
     h.get_by_label_contains("Rollback…").click();
     h.run_steps(3);
-    git_wait(&mut h, "rollback window", 6, |h| h.query_by_label("M  main/main.c").is_some());
+    git_wait(&mut h, "rollback window", 6, |h| h.query_by_label("main/main.c: Modified file").is_some());
     shot(&mut h, "git-rollback");
     button(&mut h, "Rollback");
     git_idle(&mut h, "rolling back the changes");
@@ -4591,6 +4591,37 @@ fn git_commit_without_changes_shows_message() {
     assert!(h.query_by_label("Commit + Push…").is_some());
 }
 
+/// Opening and closing tabs must not change the project file, because it is committed. Older versions kept the tabs in it.
+#[test]
+fn open_files_are_outside_the_project() {
+    let t = tempfile::tempdir().unwrap();
+    let (p, cfg) = (t.path().join("sample"), t.path().join("cfg"));
+    sample(&p);
+    let file = p.join("sample.ccsproj");
+    std::fs::write(&file, r#"{"name": "sample", "open_files": ["main/led.c", "main/main.c"], "active_file": "main/led.c"}"#).unwrap();
+    let names = |h: &H| h.state().docs.iter().map(|d| d.name()).collect::<Vec<_>>();
+    let mut h = harness(&cfg);
+    assert!(h.state_mut().open_project(&p));
+    assert_eq!((names(&h), h.state().active), (vec!["led.c".to_owned(), "main.c".to_owned()], 0));
+    h.state_mut().store_project();
+    let saved = read(&file);
+    assert!(!saved.contains("open_files") && !saved.contains("active_file"), "{saved}");
+
+    let time = || std::fs::metadata(&file).unwrap().modified().unwrap();
+    let before = time();
+    h.state_mut().open_file(&p.join("main/led.h"));
+    assert!(h.state_mut().close_project());
+    assert_eq!((read(&file), time()), (saved, before));
+
+    let mut h = harness(&cfg);
+    assert!(h.state_mut().open_project(&p));
+    assert_eq!((names(&h).len(), h.state().doc().unwrap().name()), (3, "led.h".to_owned()));
+    // On another computer there are no remembered tabs.
+    let mut h = harness(&t.path().join("other"));
+    assert!(h.state_mut().open_project(&p));
+    assert_eq!(names(&h), ["main.c"]);
+}
+
 /// The file tree marks files that differ from the last commit, and collapsed folders with such files.
 #[test]
 fn git_changes_are_marked_in_tree() {
@@ -4623,6 +4654,50 @@ fn git_changes_are_marked_in_tree() {
     wait(&mut h, "saved file", 6, |h| h.state().git.marks.of(&led, false) == Some('M'));
     git::commit(&p, "all", &["main/main.c", "main/led.c", "main/fresh.c"].map(str::to_owned).into(), &Default::default()).unwrap();
     wait(&mut h, "commit", 6, |h| marks(h) == [None; 3]);
+}
+
+/// The state of a file is told by the color of its name, and for a screen reader by the description.
+#[test]
+fn git_file_states_have_colors() {
+    use controller_code_studio::{git, git_ui::Act};
+    let t = tempfile::tempdir().unwrap();
+    let (p, _) = git_project(t.path());
+    // A conflict, as after an interrupted merge.
+    git::run(&p, &["checkout", "-q", "-b", "other"]).unwrap();
+    std::fs::write(p.join("main/led.h"), "void other(void);\n").unwrap();
+    git::run(&p, &["commit", "-q", "-m", "other", "--", "main/led.h"]).unwrap();
+    git::run(&p, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(p.join("main/led.h"), "void mine(void);\n").unwrap();
+    git::run(&p, &["commit", "-q", "-m", "mine", "--", "main/led.h"]).unwrap();
+    assert!(git::run(&p, &["merge", "other"]).is_err());
+    std::fs::write(p.join("main/main.c"), "int modified;\n").unwrap();
+    std::fs::write(p.join("main/added.c"), "int added;\n").unwrap();
+    git::add(&p, &p.join("main/added.c")).unwrap();
+    std::fs::write(p.join("main/fresh.c"), "int fresh;\n").unwrap();
+    std::fs::remove_file(p.join("main/led.c")).unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.set_size(egui::vec2(1600.0, 1000.0));
+    assert!(h.state_mut().open_project(&p));
+    // All rows of the list fit.
+    h.state_mut().git.sizes.files = 0.8;
+    h.state_mut().git(Act::Commit, &p);
+    git_wait(&mut h, "files", 6, |h| h.query_by_label("main.c: Modified file").is_some());
+    for name in ["added.c: New file, added to Git", "led.c: Deleted file", "led.h: Conflict to resolve", "fresh.c: New file that Git does not track yet"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    shot(&mut h, "git-file-colors");
+    // The buttons are on the right, and “Commit” is the last one.
+    let [cancel, push, commit] = ["Cancel", "Commit + Push…", "Commit"].map(|b| h.get_all_by_role_and_label(egui::accesskit::Role::Button, b).last().unwrap().rect());
+    assert!(cancel.right() < push.left() && push.right() < commit.left() && cancel.left() > 1000.0, "{cancel:?} {push:?} {commit:?}");
+    h.get_by_label("led.c: Deleted file").click();
+    h.run_steps(3);
+    shot(&mut h, "git-file-colors-chosen");
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    button(&mut h, "Light theme");
+    h.state_mut().git(Act::Commit, &p);
+    git_wait(&mut h, "files again", 6, |h| h.query_by_label("main.c: Modified file").is_some());
+    shot(&mut h, "git-file-colors-light");
 }
 
 /// The parts of the “Commit” window change their height, and of the “Push” window their width.
@@ -4690,7 +4765,7 @@ fn git_window_parts_are_resized() {
         h.run_steps(5);
     }
     shot(&mut h, "git-commit-all-lines");
-    h.get_by_label("?  fresh.c").click();
+    h.get_by_label("fresh.c: New file that Git does not track yet").click();
     git_wait(&mut h, "new file", 6, |h| h.query_by_label("int fresh;").is_some());
     h.get_by_label("main/fresh.c").click();
     h.run_steps(3);
@@ -4711,13 +4786,13 @@ fn git_window_parts_are_resized() {
 
     git::commit(&p, "next", &["main/main.c".to_owned(), "main/fresh.c".to_owned()].into(), &Default::default()).unwrap();
     h.state_mut().git(Act::Push, &p);
-    git_wait(&mut h, "files to push", 6, |h| h.query_by_label("A  fresh.c").is_some());
+    git_wait(&mut h, "files to push", 6, |h| h.query_by_label("fresh.c: New file, added to Git").is_some());
     shot(&mut h, "git-push-parts");
     let by = drag(&mut h, 1, egui::vec2(-70.0, 0.0));
     assert!((by.x + 70.0).abs() < 2.0, "{by:?}");
     h.get_by_label_contains("longer").click();
     h.run_steps(3);
-    assert!(h.query_by_label("A  fresh.c").is_none() && h.query_by_label("M  main.c").is_some());
+    assert!(h.query_by_label("fresh.c: New file, added to Git").is_none() && h.query_by_label("main.c: Modified file").is_some());
     shot(&mut h, "git-push-one-commit");
 }
 
@@ -6267,6 +6342,11 @@ fn esp8266_is_next_to_esp32() {
     shot(&mut h, "esp8266-tools");
     h.get_by_label("ESP8266").click();
     h.run_steps(5);
+    // The default folder may already contain an installation on this computer.
+    if let Some(Dialog::Idf(m)) = &mut h.state_mut().dialog {
+        m.root = t.path().join("free").display().to_string();
+    }
+    h.run_steps(3);
     assert!(h.query_by_label("v3.4-test").is_some() && h.query_by_label("Install").is_some());
     shot(&mut h, "esp8266-versions");
     h.state_mut().dialog = None;

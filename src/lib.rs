@@ -50,6 +50,7 @@ pub mod symbols;
 pub mod terminal;
 mod text_menu;
 pub mod ui;
+pub mod workspace;
 
 /// The version of the program, also used by `scripts/build-appimage.sh`.
 pub const VERSION: &str = include_str!("../version.txt").trim_ascii();

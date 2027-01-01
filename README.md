@@ -66,12 +66,12 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   A click opens a chart with all memory regions.
 - **Git** – the **Pull**, **Commit** and **Push** buttons on the toolbar, the “Git” menu and the “Git” submenu under the right mouse button in the file tree:
   branches, merge, rebase, tags, reset, stash, patches, history, comparing versions, blame, reverting changes, remote repositories and cloning. <br>The Git history shows the commits, the files of the chosen commit and their differences next to each other, and the lines between these parts can be dragged. <br>The “Commit” window shows the changed files, the message and both versions of a file side by side,
-  and the “Push” window shows the commits and their files. <br>The parts of both windows are resized by dragging the lines between them. <br>New files have to be selected by hand. <br>The line between both versions of a file can be dragged too. <br>The letter before a file name tells what happened to it: M – modified, A – added, D – deleted, ? – new and not tracked yet, ! – conflict.
-  <br>In the file tree modified files are blue and new ones are green until they are committed, and a collapsed folder with such files is blue.
+  and the “Push” window shows the commits and their files. <br>The parts of both windows are resized by dragging the lines between them. <br>New files have to be selected by hand. <br>The line between both versions of a file can be dragged too. <br>The color of a file name tells what happened to it: blue – modified, green – new and added to Git, purple – deleted, orange – new and not tracked yet, red – conflict, white – unchanged.
+  <br>The file tree and the tabs of open files use the same colors until the files are committed, and a collapsed folder with such files is blue.
   <br>Pull, Push, Fetch and Clone run in the “Git” tab
   of the bottom panel, where you can type a password. <br>The current branch is on the status bar, and a click opens the list of branches. <br>For files in a submodule the commands apply to the submodule. Requires the `git` program.
 - **Changes and conflicts in the editor** – a bar next to the line number marks lines added (green) and changed (blue) since the last commit,
-  and a red triangle marks the places of deleted ones. <br>A Git conflict is resolved with the “Accept mine”, “Accept theirs” and “Accept both” buttons
+  and a purple triangle marks the places of deleted ones. <br>A Git conflict is resolved with the “Accept mine”, “Accept theirs” and “Accept both” buttons
   in its first line; “mine” always means your changes, also during a rebase.
 - **Local history** – the program itself keeps previous versions of project files, also without Git. <br>The “Local history” window (Ctrl+Shift+H, the “File” menu
   or the right mouse button in the tree) shows the differences from the current text and restores the chosen version, and “Deleted files” recovers
@@ -183,8 +183,9 @@ These are the defaults. You can change them in **Settings → Shortcuts** with a
 ## Program files
 
 - `<name>.ccsproj` in the project directory – project data in JSON format: the chip, ESP-IDF version, port, speeds,
-  additional `idf.py` options and open files.
+  additional `idf.py` options and breakpoints.
 - `~/.config/ControllerCodeStudio/settings.json` (Linux) – settings and the list of recent projects.
+- `~/.config/ControllerCodeStudio/projects/` (Linux) – a file with the open tabs for every project, so that opening a file does not change the project file.
 - `~/.config/ControllerCodeStudio/history/` (Linux) – local history of files; after this directory is deleted, older versions cannot be restored.
 - `build/.ccs/` in the project directory – auxiliary data of the code analysis; it can be safely deleted.
 

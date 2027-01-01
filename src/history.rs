@@ -60,6 +60,13 @@ impl Kind {
     }
 }
 
+/// The name for the data of a file. It must be the same in every version of the program, so it is computed by FNV-1a and not by
+/// `DefaultHasher`.
+pub(crate) fn path_hash(path: &Path) -> String {
+    let hash = path.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Version {
     /// Milliseconds of the Unix epoch.
@@ -112,10 +119,8 @@ impl Store {
         Self(settings_dir.join("history"))
     }
 
-    /// The directory name must be the same in every version of the program, so it is computed by FNV-1a and not by `DefaultHasher`.
     fn dir(&self, path: &Path) -> PathBuf {
-        let hash = path.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-        self.0.join(format!("{hash:016x}"))
+        self.0.join(path_hash(path))
     }
 
     /// Versions of a file, from the newest.

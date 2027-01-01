@@ -1178,9 +1178,12 @@ impl App {
             if bad {
                 text = text.color(severity_color(Severity::Error, self.settings.dark));
             } else if let Some(letter) = change {
-                text = text.color(git_ui::tree_color(ui, letter, active));
+                text = text.color(git_ui::change_color(ui, letter, active));
             } else if name == "build" || name.starts_with('.') {
                 text = text.weak();
+            } else if !is_dir && ui.visuals().dark_mode {
+                // An ordinary file. White would be invisible in the light theme.
+                text = text.color(Color32::WHITE);
             }
             let r = ui
                 .horizontal(|ui| {
@@ -1280,6 +1283,8 @@ impl App {
                         let mut t = RichText::new(d.name());
                         if d.diagnostics.iter().any(|d| d.severity == Severity::Error) {
                             t = t.color(severity_color(Severity::Error, self.settings.dark));
+                        } else if let Some(letter) = self.git.marks.of(&d.path, false) {
+                            t = t.color(git_ui::change_color(ui, letter, i == self.active));
                         }
                         let mut content = egui::Atoms::new(Icon::file(&d.name()).atom());
                         if d.readonly {

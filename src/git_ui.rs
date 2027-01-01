@@ -13,7 +13,7 @@ use crate::terminal::Terminal;
 use crate::text_menu::text_field;
 use crate::ui::{ACCENT, DANGER};
 use egui::containers::menu::SubMenuButton;
-use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1019,10 +1019,10 @@ fn no_icon() -> Atom<'static> {
 /// Text row by row; only the visible ones are drawn.
 pub(crate) fn text_lines(ui: &mut Ui, id: &str, lines: &[String], diff: bool, dark: bool, height: f32) {
     let row = ui.text_style_height(&egui::TextStyle::Monospace);
-    let (green, red, blue) = if dark {
-        (Color32::from_rgb(0x8F, 0xCB, 0x7A), Color32::from_rgb(0xF0, 0x8A, 0x80), Color32::from_rgb(0x6C, 0xB6, 0xF0))
+    let (green, purple, blue) = if dark {
+        (Color32::from_rgb(0x8F, 0xCB, 0x7A), Color32::from_rgb(0xC5, 0x86, 0xF0), Color32::from_rgb(0x6C, 0xB6, 0xF0))
     } else {
-        (Color32::from_rgb(0x11, 0x63, 0x29), Color32::from_rgb(0xA4, 0x1E, 0x18), Color32::from_rgb(0x0B, 0x5C, 0x9E))
+        (Color32::from_rgb(0x11, 0x63, 0x29), Color32::from_rgb(0x7B, 0x2F, 0xA8), Color32::from_rgb(0x0B, 0x5C, 0x9E))
     };
     ScrollArea::both().id_salt(id).auto_shrink([false, height.is_finite()]).max_height(height).show_rows(ui, row, lines.len(), |ui, rows| {
         for l in &lines[rows] {
@@ -1031,7 +1031,7 @@ pub(crate) fn text_lines(ui: &mut Ui, id: &str, lines: &[String], diff: bool, da
                 text = match l.as_bytes().first() {
                     _ if ["diff ", "+++ ", "--- ", "commit "].iter().any(|p| l.starts_with(p)) => text.strong(),
                     Some(b'+') => text.color(green),
-                    Some(b'-') => text.color(red),
+                    Some(b'-') => text.color(purple),
                     Some(b'@') => text.color(blue),
                     _ => text,
                 };
@@ -1107,40 +1107,33 @@ fn merge_or_rebase(ui: &mut Ui, rebase: &mut bool) {
     ui.radio_value(rebase, true, tr!("git.pull_rebase"));
 }
 
-pub(crate) fn change_color(ui: &Ui, c: &Change) -> Color32 {
-    let v = ui.visuals();
-    match c.letter() {
-        '!' => v.error_fg_color,
-        '?' => v.weak_text_color(),
-        'A' => GREEN,
-        'M' => BLUE,
-        _ => v.warn_fg_color,
-    }
-}
-
-/// The color of a changed file in the file tree; an open file has a colored background, on which the color must be lighter.
-pub(crate) fn tree_color(ui: &Ui, letter: char, active: bool) -> Color32 {
-    let v = ui.visuals();
-    let [r, g, b] = match (letter, active && v.dark_mode, v.dark_mode) {
-        ('!', ..) => return v.error_fg_color,
-        ('?' | 'A', true, _) => [0x7C, 0xEE, 0x90],
-        ('?' | 'A', _, true) => [0x5F, 0xC0, 0x6D],
-        ('?' | 'A', ..) => [0x1E, 0x7A, 0x32],
-        (_, true, _) => [0x5C, 0xD6, 0xFF],
-        (_, _, true) => [0x4D, 0xAA, 0xEC],
-        _ => [0x0B, 0x5C, 0x9E],
+/// The color of the name of a changed file, by `Change::letter`. A chosen file has a colored background, on which the color must be lighter.
+pub(crate) fn change_color(ui: &Ui, letter: char, active: bool) -> Color32 {
+    let [light, dark, chosen] = match letter {
+        // A conflict is red, a new file unknown to Git orange, an added one green, a deleted one purple and a modified one blue.
+        '!' => [0xB3_20_1A, 0xFF_6B_6B, 0xFF_A0_A0],
+        '?' => [0x9C_4A_00, 0xF0_9A_3E, 0xFF_BC_62],
+        'A' => [0x17_66_28, 0x5F_C0_6D, 0x7C_EE_90],
+        'D' => [0x7B_2F_A8, 0xC5_86_F0, 0xDD_A6_FF],
+        _ => [0x0B_5C_9E, 0x4D_AA_EC, 0x5C_D6_FF],
     };
+    let rgb: u32 = match ui.visuals().dark_mode {
+        false => light,
+        true if active => chosen,
+        true => dark,
+    };
+    let [_, r, g, b] = rgb.to_be_bytes();
     Color32::from_rgb(r, g, b)
 }
 
-/// What the letter before the name of a changed file means.
+/// What the color of a changed file means, by `Change::letter`.
 pub(crate) fn change_hint(letter: char) -> &'static str {
     match letter {
-        '!' => tr!("git.letter_conflict"),
-        '?' => tr!("git.letter_new"),
-        'A' => tr!("git.letter_added"),
-        'D' => tr!("git.letter_deleted"),
-        _ => tr!("git.letter_modified"),
+        '!' => tr!("git.file_conflict"),
+        '?' => tr!("git.file_new"),
+        'A' => tr!("git.file_added"),
+        'D' => tr!("git.file_deleted"),
+        _ => tr!("git.file_modified"),
     }
 }
 
@@ -1444,7 +1437,9 @@ fn body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus:
             ui.label(tr!("git.rollback_text"));
             ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                 for c in files {
-                    ui.colored_label(change_color(ui, c), format!("{}  {}", c.letter(), c.path));
+                    let hint = change_hint(c.letter());
+                    let r = ui.colored_label(change_color(ui, c.letter(), false), &c.path).on_hover_text(hint);
+                    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {hint}", c.path)));
                 }
             });
             let pressed = dialogs::colored_buttons(ui, tr!("git.rollback_button"), !busy, DANGER);

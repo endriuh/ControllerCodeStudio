@@ -38,7 +38,7 @@ impl Change {
         self.index != 'A' && self.work != 'A' && !self.untracked()
     }
 
-    /// One letter of the state for the user.
+    /// One letter of the state; the interface shows it as a color (`git_ui::change_color`).
     pub fn letter(&self) -> char {
         match (self.index, self.work) {
             _ if self.conflict() => '!',

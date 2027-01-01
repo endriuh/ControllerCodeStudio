@@ -14,6 +14,7 @@ use crate::settings::{PanelTabs, Settings};
 use crate::snippets;
 use crate::symbols::{self, Location, word_at};
 use crate::terminal::{Problem, Severity, Terminal};
+use crate::workspace::Workspace;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -695,18 +696,21 @@ impl App {
         self.save_settings();
         let dir = p.dir().to_owned();
         self.expanded = [p.file.clone(), dir.clone(), dir.join("main")].into();
-        let files = p.open_files.clone();
-        let active = p.active_file.clone();
+        let open = Workspace::load(&self.settings.dir, &p.file).unwrap_or_else(|| {
+            // For example a project downloaded from a repository.
+            let files = if p.open_files.is_empty() { project::main_source(&dir).into_iter().collect() } else { p.open_files.clone() };
+            Workspace::new(files, p.active_file.clone())
+        });
         self.project = Some(p);
         self.load_breaks();
         self.git_refresh();
-        for f in files {
+        for f in open.open_files {
             let f = dir.join(f);
             if f.is_file() {
                 self.open_file(&f);
             }
         }
-        if let Some(i) = active.and_then(|a| self.docs.iter().position(|d| d.path == dir.join(&a))) {
+        if let Some(i) = open.active_file.and_then(|a| self.docs.iter().position(|d| d.path == dir.join(&a))) {
             self.active = i;
         }
         // Centering would restore the normal window size.
@@ -768,10 +772,10 @@ impl App {
         let Some(p) = &mut self.project else { return };
         p.breakpoints = breakpoints;
         let rel = |d: &Doc| d.path.strip_prefix(&dir).unwrap_or(&d.path).to_owned();
-        p.open_files = self.docs.iter().map(rel).collect();
-        p.active_file = self.docs.get(self.active).map(rel);
+        let open = Workspace::new(self.docs.iter().map(rel).collect(), self.docs.get(self.active).map(rel));
         self.project_dirty = false;
-        if let Err(e) = p.save() {
+        let opened = open.save(&self.settings.dir, &p.file).map_err(|e| tr!("app.save_settings_failed", error = e));
+        for e in [p.save(), opened].into_iter().filter_map(Result::err) {
             self.toast(e, true);
         }
     }

@@ -23,8 +23,10 @@ pub struct Project {
     pub monitor_baud: u32,
     /// Additional arguments appended to every `idf.py` call.
     pub idf_args: String,
-    /// Open files (relative to the project directory when possible).
+    /// Files to open for the first time. Later they are in the settings (`workspace.rs`); only older versions saved them here.
+    #[serde(skip_serializing)]
     pub open_files: Vec<PathBuf>,
+    #[serde(skip_serializing)]
     pub active_file: Option<PathBuf>,
     /// Lines with breakpoints, counted from one, for each file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -80,6 +82,9 @@ impl Project {
 
     pub fn save(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if std::fs::read(&self.file).is_ok_and(|old| old == json.as_bytes()) {
+            return Ok(());
+        }
         write_atomic(&self.file, json.as_bytes())
             .map_err(|e| tr!("file.save_failed", file = self.file.display(), error = e))
     }
@@ -473,7 +478,8 @@ mod tests {
              idf_component_register(SRCS ${SRCS}\n                    INCLUDE_DIRS \".\"\n                    REQUIRES ${REQUIRES})"
         );
         assert_eq!(p.open_files, [PathBuf::from("main/main.c")]);
-        assert_eq!(Project::open(p.dir()).unwrap(), p);
+        // The open files do not go to the project file.
+        assert_eq!(Project::open(p.dir()).unwrap(), Project { open_files: vec![], ..p });
         // The second time an existing project must not be overwritten.
         assert!(create(idf.path(), &Source::TemplateC, out.path(), "blinking", "esp32").is_err());
     }

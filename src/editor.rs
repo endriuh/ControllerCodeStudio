@@ -1562,7 +1562,8 @@ fn change_color(kind: changes::Kind, dark: bool) -> Color32 {
         (changes::Kind::Added, false) => Color32::from_rgb(0x2D, 0xA0, 0x44),
         (changes::Kind::Changed, true) => Color32::from_rgb(0x4F, 0x94, 0xE0),
         (changes::Kind::Changed, false) => Color32::from_rgb(0x21, 0x7B, 0xD6),
-        (changes::Kind::Deleted, _) => severity_color(Severity::Error, dark),
+        (changes::Kind::Deleted, true) => Color32::from_rgb(0xC5, 0x86, 0xF0),
+        (changes::Kind::Deleted, false) => Color32::from_rgb(0x7B, 0x2F, 0xA8),
     }
 }
 

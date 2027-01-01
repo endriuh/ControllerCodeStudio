@@ -1,5 +1,6 @@
 //! The main window: start screen, menu, toolbar, file tree, editor and panels.
 
+use crate::help;
 use crate::app::{App, Msg, Pick, Tab, Task, TaskKind};
 use crate::dialogs::{self, Dialog};
 use crate::editor::{self, Action, Conflict, severity_color};
@@ -796,6 +797,28 @@ impl App {
             });
             ui.menu_button("Debug", |ui| self.debug_menu(ui));
             ui.menu_button("Git", |ui| self.git_menu(ui));
+            ui.menu_button(tr!("menu.help"), |ui| {
+                ui.set_min_width(220.0);
+                if item(ui, true, tr!("help.guide"), "") {
+                    help::open(ui, help::GUIDE);
+                }
+                if item(ui, true, tr!("help.shortcuts"), "") {
+                    self.settings_dialog();
+                    if let Some(Dialog::Settings(w)) = &mut self.dialog {
+                        w.page = dialogs::SettingsPage::Shortcuts;
+                    }
+                }
+                if item(ui, true, tr!("help.report"), "") {
+                    help::open(ui, help::ISSUES);
+                }
+                ui.separator();
+                if item(ui, true, tr!("help.license"), "") {
+                    self.dialog = Some(Dialog::License);
+                }
+                if item(ui, true, tr!("help.about"), "") {
+                    self.dialog = Some(Dialog::About);
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.theme_button(ui, vec2(28.0, ui.spacing().interact_size.y), 14.0, false);
             });

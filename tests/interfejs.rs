@@ -969,6 +969,69 @@ fn build_mode_changes_idf_options() {
     assert_eq!(h.state().project.as_ref().unwrap().idf_args, "-DCMAKE_BUILD_TYPE=Release --ccache");
 }
 
+/// The “Help” menu: pages in the browser, the shortcuts, the license and information about the program.
+#[test]
+fn help_menu() {
+    use controller_code_studio::dialogs::{Dialog, SettingsPage};
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.state_mut().toasts.clear();
+    h.run_steps(3);
+    let choose = |h: &mut H, name: &str| {
+        h.get_by_label("Help").click();
+        h.run_steps(3);
+        shot(h, "help-menu");
+        h.get_by_label_contains(name).click();
+    };
+    let commands = |h: &mut H| {
+        let mut all = vec![];
+        for _ in 0..3 {
+            h.step();
+            all.extend(h.output().platform_output.commands.iter().map(|c| format!("{c:?}")));
+        }
+        all.join("\n")
+    };
+    for (name, url) in [("User guide", "ControllerCodeStudio#readme"), ("Report a problem", "ControllerCodeStudio/issues")] {
+        choose(&mut h, name);
+        let done = commands(&mut h);
+        assert!(done.contains(url), "{name}: {done}");
+        assert!(h.state().dialog.is_none());
+    }
+    choose(&mut h, "Keyboard shortcuts");
+    h.run_steps(3);
+    assert!(matches!(&h.state().dialog, Some(Dialog::Settings(w)) if w.page == SettingsPage::Shortcuts));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    choose(&mut h, "About");
+    h.run_steps(3);
+    shot(&mut h, "help-about");
+    assert!(h.query_by_label_contains("Copyright 2").is_some());
+    h.get_by_label("Copy version details").click();
+    let done = commands(&mut h);
+    assert!(done.contains(&format!("ControllerCodeStudio {}", controller_code_studio::VERSION)), "{done}");
+    h.get_by_label("License").click();
+    h.run_steps(3);
+    shot(&mut h, "help-license");
+    assert!(matches!(h.state().dialog, Some(Dialog::License)));
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    // In the smallest window the whole license window is visible.
+    h.set_size(controller_code_studio::ui::MIN_WINDOW_SIZE.into());
+    choose(&mut h, "License");
+    h.run_steps(4);
+    shot(&mut h, "help-license-small");
+    assert!(h.get_by_label("Close").rect().bottom() < controller_code_studio::ui::MIN_WINDOW_SIZE[1]);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+}
+
 /// The ESP-IDF commands are in the “Project” submenu.
 #[test]
 fn project_menu_lists_idf_commands() {

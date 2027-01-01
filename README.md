@@ -189,6 +189,11 @@ These are the defaults. You can change them in **Settings → Shortcuts** with a
 - `~/.config/ControllerCodeStudio/history/` (Linux) – local history of files; after this directory is deleted, older versions cannot be restored.
 - `build/.ccs/` in the project directory – auxiliary data of the code analysis; it can be safely deleted.
 
+## Help menu
+
+With a project open, **Help** has the user guide, the keyboard shortcuts, a page for reporting problems, the license and information about the program. <br>The user guide
+and problem reports open in the browser. <br>**About → Copy version details** copies the program version and the system, which is useful in a report.
+
 ## Limitations
 
 - Code analysis starts after the first configuration of the project. <br>Indexing ESP-IDF then takes a few minutes in the background.

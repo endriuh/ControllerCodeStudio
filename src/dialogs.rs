@@ -38,6 +38,8 @@ pub enum Dialog {
     Structure(Box<crate::structure::Structure>),
     History(Box<crate::history::Window>),
     Partitions(Box<crate::partitions::Editor>),
+    About,
+    License,
 }
 
 #[derive(Clone)]
@@ -294,6 +296,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Dialog::Structure(w) => crate::structure::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::Structure(w))),
                 Dialog::History(w) => crate::history::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::History(w))),
                 Dialog::Partitions(w) => crate::partitions::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::Partitions(w))),
+                Dialog::About => Next::Keep(if crate::help::about(app, ui) { Dialog::License } else { Dialog::About }),
+                Dialog::License => {
+                    crate::help::license(ui);
+                    Next::Keep(Dialog::License)
+                }
             };
         });
         if let Next::Keep(d) = next

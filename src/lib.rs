@@ -18,6 +18,7 @@ pub mod esp8266;
 pub mod fixes;
 pub mod git;
 pub mod git_ui;
+mod help;
 pub mod highlight;
 pub mod history;
 pub mod icons;

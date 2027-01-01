@@ -30,6 +30,14 @@ For now only the AppImage is published, but the scripts for other packages are r
 | `scripts/build-arch.sh` | `target/release/arch/` (Arch Linux, Manjaro), only `x86_64` | none |
 | `scripts/build-flatpak.sh` | `target/release/flatpak/` | `flatpak` |
 
+To build all packages one after another, including the AppImage, run:
+
+```sh
+scripts/build-all-for-linux.sh
+```
+
+If one package fails, the script still builds the next ones and lists the failed ones at the end.
+
 All scripts compile the program in the same container and share the files in `target/packages`.<br>
 Installing these packages is described in [INSTALL.md](INSTALL.md#6-deb-rpm-arch-linux-and-flatpak-packages).
 

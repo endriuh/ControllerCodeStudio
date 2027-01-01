@@ -7,7 +7,8 @@ use crate::fonts::{self, Font};
 use crate::settings::{Settings, TerminalSettings};
 use crate::shortcuts::{Chord, Command, Group};
 use crate::terminal::Look;
-use egui::{Button, ComboBox, Event, FontId, Frame, Grid, Key, RichText, ScrollArea, Slider, Ui, vec2};
+use crate::ui::{ACTION_HEIGHT, row_action, slider};
+use egui::{Button, Color32, ComboBox, Event, FontId, Frame, Grid, Key, RichText, Role, ScrollArea, Sense, StrokeKind, Ui, WidgetInfo, vec2};
 
 /// The width of the code preview next to the options.
 const PREVIEW: f32 = 300.0;
@@ -87,14 +88,15 @@ pub fn colors(ui: &mut Ui, s: &mut Settings, dark: &mut bool) {
     with_preview(ui, s, dark, true, |ui, s| {
         // The whole list fits in the window.
         crate::ui::compact_rows(ui);
-        Grid::new("colors").num_columns(3).spacing([12.0, 7.0]).show(ui, |ui| {
+        // The rows have room for the button, so that they do not move when it appears.
+        Grid::new("colors").num_columns(3).spacing([12.0, 1.0]).min_row_height(ACTION_HEIGHT).show(ui, |ui| {
             for paint in Colors::LIST {
                 let mut rgb = s.colors.rgb(paint, dark);
                 let name = ui.label(paint_label(paint));
                 if ui.color_edit_button_srgb(&mut rgb).labelled_by(name.id).changed() {
                     s.colors.set(paint, dark, Some(rgb));
                 }
-                if !s.colors.is_default(paint, dark) && ui.small_button(tr!("settings.reset")).clicked() {
+                if !s.colors.is_default(paint, dark) && row_action(ui, tr!("settings.reset")).clicked() {
                     s.colors.set(paint, dark, None);
                 }
                 ui.end_row();
@@ -111,7 +113,7 @@ pub fn colors(ui: &mut Ui, s: &mut Settings, dark: &mut bool) {
                     }
                 }
                 let changed = (0..BRACES).any(|i| !s.colors.is_default(Paint::Brace(i), dark));
-                if changed && ui.small_button(tr!("settings.reset")).clicked() {
+                if changed && row_action(ui, tr!("settings.reset")).clicked() {
                     (0..BRACES).for_each(|i| s.colors.set(Paint::Brace(i), dark, None));
                 }
             });
@@ -146,14 +148,18 @@ pub fn style(ui: &mut Ui, s: &mut Settings, project_file: Option<&std::path::Pat
             }
         });
         heading(ui, tr!("style.layout"));
-        ui.add(Slider::new(&mut s.indent, 1..=8).text(tr!("style.indent")));
+        slider(ui, &mut s.indent, 1..=8, 1.0, tr!("style.indent"), |v| v.to_string());
         ui.checkbox(&mut s.tabs, tr!("style.tabs"));
         let mut limited = s.column_limit != 0;
         if ui.checkbox(&mut limited, tr!("style.limit")).changed() {
             s.column_limit = if limited { 120 } else { 0 };
         }
         if limited {
-            ui.add(Slider::new(&mut s.column_limit, 40..=300).text(tr!("style.columns")));
+            ui.scope(|ui| {
+                // A long range needs a long slider to choose every value.
+                ui.spacing_mut().slider_width = 200.0;
+                slider(ui, &mut s.column_limit, 40..=300, 1.0, tr!("style.columns"), |v| v.to_string());
+            });
         }
         ui.horizontal(|ui| {
             ui.label(tr!("style.pointer"));
@@ -225,13 +231,41 @@ pub fn warnings(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-/// The brightest background of the terminal to choose, a medium gray; the darkest one is black.
-const BRIGHTEST: f32 = 128.0;
+/// The brightest background of the terminal to choose, a light gray; the darkest one is black.
+const BRIGHTEST: f32 = 192.0;
 
-/// The font, its size and the background of the “Terminal” and “AI” tabs.
+/// The text colors of the terminal to choose.
+fn text_colors() -> [([u8; 3], &'static str); 8] {
+    [
+        ([0xFF, 0xFF, 0xFF], tr!("terminal.color_white")),
+        ([0xD4, 0xD7, 0xDD], tr!("terminal.color_gray")),
+        ([0x8F, 0xE3, 0x88], tr!("terminal.color_green")),
+        ([0xFF, 0xC8, 0x57], tr!("terminal.color_amber")),
+        ([0x7F, 0xDB, 0xF0], tr!("terminal.color_cyan")),
+        ([0x8A, 0xB4, 0xFF], tr!("terminal.color_blue")),
+        ([0xFF, 0xA6, 0xC9], tr!("terminal.color_pink")),
+        ([0x00, 0x00, 0x00], tr!("terminal.color_black")),
+    ]
+}
+
+/// A square with a color to choose.
+fn swatch(ui: &mut Ui, color: Color32, name: &str, chosen: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ACTION_HEIGHT, ACTION_HEIGHT), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, name));
+    let v = ui.visuals();
+    if chosen || r.hovered() || r.has_focus() {
+        let color = if chosen { v.selection.stroke.color } else { v.weak_text_color() };
+        ui.painter().rect_stroke(rect, 4.0, (2.0, color), StrokeKind::Inside);
+    }
+    ui.painter().rect(rect.shrink(5.0), 2.0, color, (1.0, v.weak_text_color()), StrokeKind::Inside);
+    r.on_hover_text(name)
+}
+
+/// The font, its size, the text color and the background of the “Terminal” and “AI” tabs.
 pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
     ui.weak(tr!("terminal.settings_hint"));
     ui.add_space(8.0);
+    let text = Look::terminal(s).text;
     let t = &mut s.terminal;
     Grid::new("terminal").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
         let l = ui.label(tr!("terminal.font"));
@@ -247,18 +281,32 @@ pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
             .labelled_by(l.id);
         ui.end_row();
         let l = ui.label(tr!("terminal.font_size"));
-        ui.add(Slider::new(&mut t.font_size, 7.0..=24.0).integer()).labelled_by(l.id);
+        slider(ui, &mut t.font_size, 7.0..=24.0, 1.0, "", |v| v.to_string()).labelled_by(l.id);
+        ui.end_row();
+        ui.label(tr!("terminal.text_color"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (rgb, name) in text_colors() {
+                let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                if swatch(ui, color, name, color == text).clicked() {
+                    t.text = Some(rgb);
+                }
+            }
+            if t.text.is_some() && row_action(ui, tr!("settings.reset")).clicked() {
+                t.text = None;
+            }
+        });
         ui.end_row();
         let l = ui.label(tr!("terminal.background"));
         ui.horizontal(|ui| {
             ui.label(tr!("terminal.gray"));
             let gray = t.background.unwrap_or(TerminalSettings::BACKGROUND).min(BRIGHTEST as u8);
             let mut black = (100.0 - f32::from(gray) / BRIGHTEST * 100.0).round();
-            if ui.add(Slider::new(&mut black, 0.0..=100.0).integer().suffix("%")).labelled_by(l.id).changed() {
+            if slider(ui, &mut black, 0.0..=100.0, 1.0, "", |v| format!("{v}%")).labelled_by(l.id).changed() {
                 t.background = Some(((100.0 - black) / 100.0 * BRIGHTEST).round() as u8);
             }
             ui.label(tr!("terminal.black"));
-            if t.background.is_some() && ui.small_button(tr!("settings.reset")).clicked() {
+            if t.background.is_some() && row_action(ui, tr!("settings.reset")).clicked() {
                 t.background = None;
             }
         });
@@ -270,7 +318,7 @@ pub fn terminal(ui: &mut Ui, s: &mut Settings, fonts: &[Font]) {
     Frame::new().fill(look.background).stroke(ui.visuals().widgets.noninteractive.bg_stroke).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         const SAMPLE: &str = "$ idf.py build\n[1/12] Building C object main.c.obj\n0123456789  0O 1lI  {}[]()  ąćęłńóśźż";
-        ui.add(egui::Label::new(RichText::new(SAMPLE).font(font).color(look.text())).extend());
+        ui.add(egui::Label::new(RichText::new(SAMPLE).font(font).color(look.text)).extend());
     });
 }
 
@@ -354,7 +402,7 @@ fn shortcut_list(ui: &mut Ui, s: &mut Settings, state: &mut Capture) {
                     // Without focus Space and Enter do not press the button.
                     r.surrender_focus();
                 }
-                if !s.shortcuts.is_default(c) && ui.small_button(tr!("settings.reset")).clicked() {
+                if !s.shortcuts.is_default(c) && row_action(ui, tr!("settings.reset")).clicked() {
                     let other = s.shortcuts.reset(c);
                     *state = Capture { command: None, note: other.map(|o| tr!("shortcuts.taken", command = o.label())) };
                 }

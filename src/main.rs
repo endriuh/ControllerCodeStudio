@@ -1,7 +1,7 @@
 // In the release version on Windows we do not open an additional console.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use controller_code_studio::{app::{App, Msg}, assoc, instance::{self, Start}, lang, settings::Settings, tr, ui::{MIN_WINDOW_SIZE, WINDOW_SIZE}};
+use controller_code_studio::{app::{App, Msg}, assoc, instance::{self, Start}, lang, settings::Settings, tr, ui::{MIN_WINDOW_SIZE, WINDOW_SIZE, place_window}};
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
@@ -43,6 +43,7 @@ fn main() -> eframe::Result {
             .with_inner_size(WINDOW_SIZE)
             .with_min_inner_size(MIN_WINDOW_SIZE),
         centered: true,
+        window_builder: Some(Box::new(place_window)),
         ..Default::default()
     };
     eframe::run_native(

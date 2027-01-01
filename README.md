@@ -47,7 +47,7 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
 - **AI** – the “AI” tab (hidden at first, turned on in the “View” menu) runs Claude Code, ChatGPT (Codex) or Gemini in the project folder. <br>“Start” opens the chat and “Stop” ends it.
   The “Permissions” list goes from the weakest to the strongest, which asks about nothing. <br>A change is remembered and works at once: the program starts again and resumes the same conversation.
   The program, model, arguments and the AI used in the tab are chosen in Settings → AI.
-  Settings → Terminal changes the font, its size and the background (from medium gray to black) of the “Terminal” and “AI” tabs.
+  Settings → Terminal changes the font, its size, the text color and the background (from light gray to black) of the “Terminal” and “AI” tabs.
 - **File tree** – next to the project folder it shows the `esp-idf` folder of the version in use, for viewing components and examples
   (read-only files). <br>The “New” menu under the right mouse button creates classes, C/C++ files, HTML, `CMakeLists.txt` and folders.
 - **ESP-IDF commands** – the “Project” menu also builds and flashes only parts of the program, shows its size by

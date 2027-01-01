@@ -429,8 +429,6 @@ pub struct App {
     last_poll: Instant,
     pub(crate) project_dirty: bool,
     pub allow_close: bool,
-    /// Until when the window position can still be corrected after the start.
-    pub center_until: Option<Instant>,
     /// Until when to retry enlarging the window after opening a project.
     pub maximize_until: Option<Instant>,
     tx: Sender<Msg>,
@@ -534,7 +532,6 @@ impl App {
             last_poll: Instant::now(),
             project_dirty: false,
             allow_close: false,
-            center_until: Some(Instant::now() + Duration::from_secs(2)),
             maximize_until: None,
             tx,
             rx,
@@ -770,8 +767,6 @@ impl App {
         if let Some(i) = open.active_file.and_then(|a| self.docs.iter().position(|d| d.path == dir.join(&a))) {
             self.active = i;
         }
-        // Centering would restore the normal window size.
-        self.center_until = None;
         self.maximize_until = Some(Instant::now() + Duration::from_secs(2));
         self.configure_on_env = configure;
         self.db_mtime = None;

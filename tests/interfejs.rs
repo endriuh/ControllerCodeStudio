@@ -912,7 +912,7 @@ fn settings_change_only_after_save() {
 #[test]
 fn autosave_delay_is_shown_in_seconds() {
     use controller_code_studio::dialogs::Dialog;
-    use egui_kittest::kittest::NodeT;
+    use egui::accesskit::Role;
     let t = tempfile::tempdir().unwrap();
     let mut h = harness(&t.path().join("cfg"));
     h.state_mut().settings_dialog();
@@ -924,23 +924,27 @@ fn autosave_delay_is_shown_in_seconds() {
         Some(Dialog::Settings(w)) => w.options.autosave_ms,
         _ => panic!("no settings window"),
     };
-    let value = |h: &H, text: &str| h.query_all_by_role(egui::accesskit::Role::SpinButton).any(|n| n.accesskit_node().value().as_deref() == Some(text));
-    assert!(delay(&h) == 1000 && value(&h, "1 s"));
-    // A typed number means seconds, and the value stays in the range.
-    for (typed, ms, shown) in [("3", 3000, "3 s"), ("99", 10_000, "10 s"), ("0", 1000, "1 s")] {
-        let at = h.query_all_by_role(egui::accesskit::Role::SpinButton).last().unwrap().rect().center();
-        h.hover_at(at);
+    assert!(delay(&h) == 1000 && h.query_by_label("1 s").is_some());
+    let click = |h: &mut H, at: egui::Pos2| {
+        h.drag_at(at);
         h.run_steps(2);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(2);
-        }
-        h.event(egui::Event::Text(typed.into()));
+        h.drop_at(at);
         h.run_steps(2);
-        h.key_press(Key::Enter);
-        h.run_steps(3);
-        assert!(delay(&h) == ms && value(&h, shown), "{typed}: {}", delay(&h));
-    }
+    };
+    let slider = h.query_all_by_role(Role::Slider).last().unwrap().rect();
+    click(&mut h, slider.right_center() - egui::vec2(2.0, 0.0));
+    assert!(delay(&h) == 10_000 && h.query_by_label("10 s").is_some());
+    // The value is only shown: it is not a field, and neither a click nor dragging changes it.
+    assert_eq!(h.query_all_by_role(Role::SpinButton).count(), 0);
+    let at = h.get_by_label("10 s").rect().center();
+    h.hover_at(at);
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
+    h.drag_at(at);
+    h.run_steps(2);
+    h.drop_at(at - egui::vec2(60.0, 0.0));
+    h.run_steps(2);
+    assert_eq!(delay(&h), 10_000);
 }
 
 /// The choice of Debug or Release is visible in the additional options right away, and only “Save” saves it.
@@ -1358,6 +1362,32 @@ fn default_project_folder_is_used_for_new_projects() {
     let h = harness(&cfg);
     assert_eq!(NewProject::new(h.state(), Family::Esp32).parent, dir.display().to_string());
     assert_eq!(Import::new(h.state()).parent, dir.display().to_string());
+}
+
+/// The whole title moves the window: its text and the space around it.
+#[test]
+fn project_settings_move_by_the_title() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.run_steps(3);
+    h.query_all_by_label("Project").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(5);
+    h.get_by_label_contains("Project settings").click();
+    h.run_steps(5);
+    for x in [0.02, 0.5, 0.98, 1.5] {
+        for y in [-16.0, -10.0, 0.0, 10.0, 16.0] {
+            let close = h.get_by_label("✖").rect().center();
+            let text = h.get_by_label("Project settings").rect();
+            let at = text.left_center() + egui::vec2(text.width() * x, y);
+            let by = egui::vec2(8.0, if y > 0.0 { 9.0 } else { -9.0 });
+            drag(&mut h, at, at + by);
+            assert!((h.get_by_label("✖").rect().center() - close - by).length() < 2.0, "{x} {y}");
+            drag(&mut h, at + by, at);
+        }
+    }
 }
 
 #[test]
@@ -3025,6 +3055,48 @@ fn tab_close_on_hover_and_idf_in_tree() {
 }
 
 /// The bottom panel tabs except the console can be closed; the “View” menu shows their state and restores them.
+/// The text of a bottom tab is in the middle of the whole button, also next to ✖.
+#[test]
+fn bottom_tab_texts_are_centered() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            egui::Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    let tabs = [(Tab::Cmake, "CMake"), (Tab::Problems, "Problems"), (Tab::Symbols, "Symbols"), (Tab::Git, "Git"), (Tab::Debug, "Debug"), (Tab::Ai, "AI")];
+    for (tab, _) in tabs {
+        h.state_mut().open_tab(tab);
+    }
+    for width in [1400.0, controller_code_studio::ui::MIN_WINDOW_SIZE[0]] {
+        h.set_size(egui::vec2(width, 820.0));
+        // All of them do not fit in the narrowest window together with the room on both sides.
+        let tabs = if width > 1000.0 { &tabs[..] } else { &tabs[..3] };
+        for tab in [Tab::Git, Tab::Debug, Tab::Ai].into_iter().filter(|t| !tabs.iter().any(|(n, _)| n == t)) {
+            h.state_mut().close_tab(tab);
+        }
+        for &(chosen, _) in tabs {
+            h.state_mut().tab = chosen;
+            h.run_steps(4);
+            let mut drawn = vec![];
+            h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+            let row = h.get_by_label("Console").rect().top();
+            for (_, name) in tabs {
+                let button = h.query_all_by_label(name).map(|n| n.rect()).find(|r| (r.top() - row).abs() < 1.0).unwrap();
+                let text = drawn.iter().find(|(t, r)| t == name && button.contains_rect(*r)).unwrap().1;
+                assert!((text.center().x - button.center().x).abs() < 1.5, "{width} {chosen:?} {name}: {text:?} {button:?}");
+            }
+        }
+        shot(&mut h, &format!("bottom-tabs-{width}"));
+    }
+}
+
 #[test]
 fn panel_tabs_close_and_reopen() {
     use egui::accesskit::Role;
@@ -3260,12 +3332,14 @@ fn terminal_settings_change_the_font_and_background() {
     h.run_steps(3);
     shot(&mut h, "settings-terminal");
     let sliders: Vec<_> = h.query_all_by_role(Role::Slider).map(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).numeric_value()).collect();
-    assert_eq!(sliders, [Some(10.0), Some(85.0)]);
+    assert_eq!(sliders, [Some(10.0), Some(95.0)]);
     h.query_all_by_role(Role::ComboBox).last().unwrap().click();
     h.run_steps(3);
     h.get_by_label("JetBrains Mono NL Light").scroll_to_me();
     h.run_steps(20);
     h.get_by_label("JetBrains Mono NL Light").click();
+    h.run_steps(3);
+    h.get_by_label("amber").click();
     h.run_steps(3);
     let slider = h.query_all_by_role(Role::Slider).last().unwrap().rect();
     // From the gray on the left to black at the right end.
@@ -3274,11 +3348,18 @@ fn terminal_settings_change_the_font_and_background() {
     h.drop_at(slider.right_center() + egui::vec2(20.0, 0.0));
     h.run_steps(3);
     shot(&mut h, "settings-terminal-black");
+    let heights: Vec<_> = h.query_all_by_label("Reset").map(|n| n.rect().height()).collect();
+    // One more is on the toolbar.
+    assert!(heights.len() == 3 && heights.iter().all(|h| *h >= 26.0), "{heights:?}");
     save_settings(&mut h);
     let saved = Settings::load(&cfg);
     assert_eq!((saved.terminal.font.name.as_str(), saved.terminal.background), ("JetBrains Mono NL Light", Some(0)));
     assert_eq!(Look::terminal(&saved).background, egui::Color32::BLACK);
     assert_eq!(Look::console(&saved).background, console);
+    assert_eq!(Look::terminal(&saved).text, egui::Color32::from_rgb(0xFF, 0xC8, 0x57));
+    // White by default, but not on the light background of the light theme.
+    let text = |dark| Look::terminal(&Settings { dark, ..Settings::default() }).text;
+    assert_eq!([text(true), text(false)], [egui::Color32::WHITE, egui::Color32::BLACK]);
     shot(&mut h, "terminal-black");
 }
 

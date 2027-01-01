@@ -27,8 +27,6 @@ const TREE_INDENT: f32 = 14.0;
 const TOOLBAR_BACK: f32 = 15.0;
 /// The side of the square ✖ on a tab.
 const CLOSE_SIZE: f32 = 18.0;
-/// The space next to the text of the widest tab of the bottom panel.
-const TAB_SIDE: f32 = 12.0;
 /// The background of the main buttons.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x6B, 0x40);
 /// The background of buttons that delete something irreversibly.
@@ -73,6 +71,42 @@ pub(crate) fn compact_rows(ui: &mut Ui) {
     ui.spacing_mut().interact_size.y = 20.0;
 }
 
+/// The height of `row_action`.
+pub(crate) const ACTION_HEIGHT: f32 = 26.0;
+
+/// A button next to a setting or in a row of a list: lower than the main buttons of a window, but easy to hit.
+pub(crate) fn row_action(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        ui.add(Button::new(text).min_size(vec2(0.0, ACTION_HEIGHT)))
+    })
+    .inner
+}
+
+/// A slider with its value as plain text and a description after it. The value of `egui::Slider` is a field that can be dragged and
+/// edited, so a click meant for the slider would change it. The slider moves by `step`, and `show` gives the text of the value.
+pub(crate) fn slider<N: egui::emath::Numeric>(
+    ui: &mut Ui, value: &mut N, range: std::ops::RangeInclusive<N>, step: f64, text: &str, show: impl Fn(f64) -> String,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let layout = |ui: &Ui, value: N| ui.painter().layout_no_wrap(show(value.to_f64()), font.clone(), ui.visuals().text_color());
+        // The place for the longest value, so that the description does not move.
+        let width = layout(ui, *range.start()).size().x.max(layout(ui, *range.end()).size().x);
+        let r = ui.add(egui::Slider::new(value, range).step_by(step).show_value(false));
+        let shown = layout(ui, *value);
+        let (place, label) = ui.allocate_exact_size(vec2(width, shown.size().y), egui::Sense::hover());
+        label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, show(value.to_f64())));
+        ui.painter().galley(egui::pos2(place.right() - shown.size().x, place.top()), shown, ui.visuals().text_color());
+        if text.is_empty() {
+            return r;
+        }
+        let l = ui.add(egui::Label::new(text).selectable(false));
+        r.labelled_by(l.id)
+    })
+    .inner
+}
+
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.style_mut_of(egui::Theme::Dark, |s| {
@@ -107,29 +141,13 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     });
 }
 
-/// The position at which the window together with its title bar is in the center of the screen.
-/// `None` until the system gives the frame size.
-fn centered(outer: egui::Rect, inner: egui::Rect, monitor: egui::Vec2) -> Option<egui::Pos2> {
+/// Corrects the position from eframe, which centers just the inside of the window. It is done before the window is created, because
+/// moving a visible window looks like a jump. The system gives the real height of the title bar only later, so we take a typical one.
+pub fn place_window(mut window: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    const TITLE_BAR: f32 = 32.0;
     // On a small screen the title bar must not go beyond the edge.
-    (outer.size() != inner.size()).then(|| ((monitor - outer.size()) * 0.5).max(egui::Vec2::ZERO).to_pos2())
-}
-
-impl App {
-    /// eframe centers just the inside of the window, so right after the start we take the frame into account once.
-    fn center_window(&mut self, ctx: &egui::Context) {
-        let Some(until) = self.center_until else { return };
-        let pos = ctx.input(|i| {
-            let v = i.viewport();
-            centered(v.outer_rect?, v.inner_rect?, v.monitor_size?)
-        });
-        if let Some(p) = pos {
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
-        }
-        // Later the user may have already moved the window.
-        if pos.is_some() || std::time::Instant::now() > until {
-            self.center_until = None;
-        }
-    }
+    window.position = window.position.map(|p| egui::pos2(p.x.max(0.0), (p.y - TITLE_BAR / 2.0).max(0.0)));
+    window
 }
 
 impl App {
@@ -148,7 +166,6 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.center_window(ctx);
         self.maximize_window(ctx);
         self.tick();
         self.update_fonts();
@@ -1520,18 +1537,20 @@ impl App {
                 let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
                 let s = ui.spacing();
                 let (gap, edges) = (s.item_spacing.x, 2.0 * s.button_padding.x);
-                let cross = CLOSE_SIZE + s.icon_spacing;
+                let cross = CLOSE_SIZE + 2.0 * s.icon_spacing;
                 // The room for the buttons of any tab, so that the widths do not depend on the selected one. “Save log” also has an icon.
                 let button = |w: f32| w + 2.0 * old.button_padding.x + old.item_spacing.x;
                 let buttons = button(width(tr!("monitor.save")) + 15.0).max(button(width(tr!("console.abort")))) + button(width(tr!("console.clear")));
                 let labels: Vec<_> = tabs.iter().map(|(_, label)| width(label)).collect();
                 let widest = labels.iter().copied().fold(0.0, f32::max);
                 let room = ui.available_width() - buttons - gap * tabs.len() as f32;
-                let tight = (widest + edges + cross) * tabs.len() as f32 > room;
-                let needed = tabs.iter().zip(&labels).map(|((t, _), w)| w + edges + if !tight || self.tab == *t && *t != Tab::Build { cross } else { 0.0 });
-                let tab_width = even_width(needed.collect(), room).min(widest + cross + 2.0 * TAB_SIDE).floor();
+                // On the left there is as much room as ✖ takes on the right, so that the text is in the middle of the tab.
+                let tight = (widest + edges + 2.0 * cross) * tabs.len() as f32 > room;
+                let sides = if labels.iter().map(|w| w + edges).sum::<f32>() + 2.0 * cross > room { cross } else { 2.0 * cross };
+                let needed = tabs.iter().zip(&labels).map(|((t, _), w)| w + edges + if !tight || self.tab == *t && *t != Tab::Build { sides } else { 0.0 });
+                let tab_width = even_width(needed.collect(), room).min(widest + edges + 2.0 * cross).ceil();
                 let size = vec2(tab_width, CLOSE_SIZE + 2.0 * ui.spacing().button_padding.y);
-                for (t, label) in tabs {
+                for ((t, label), text) in tabs.into_iter().zip(labels) {
                     let active = self.tab == t;
                     // The console has no ✖.
                     let r = if t == Tab::Build {
@@ -1540,8 +1559,10 @@ impl App {
                         let (r, on_cross) = if tight && !active {
                             (ui.add(Button::selectable(false, label).min_size(size)), false)
                         } else {
-                            // The text is in the middle of the place left by ✖, which is at the right edge.
-                            closable_tab(ui, active, (Atom::grow(), label, Atom::grow()), 0.0, size, active, false)
+                            // In a very narrow window there may be too little room on the left.
+                            let left = (tab_width.max(text + edges + sides) - edges - text - cross - 2.0 * ui.spacing().icon_spacing).clamp(0.0, CLOSE_SIZE);
+                            let left = Atom { size: Some(vec2(left, 1.0)), ..Atom::default() };
+                            closable_tab(ui, active, (left, Atom::grow(), label, Atom::grow()), 0.0, size, active, false)
                         };
                         let r = if on_cross { r.on_hover_text(tr!("editor.close_tab")) } else { r };
                         if closes_tab(&r, on_cross) {
@@ -2265,11 +2286,10 @@ mod tests {
     }
 
     #[test]
-    fn window_is_centered_with_its_frame() {
-        let rect = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
-        let (outer, inner) = (rect(480.0, 130.0, 960.0, 852.0), rect(480.0, 162.0, 960.0, 820.0));
-        assert_eq!(centered(outer, inner, egui::vec2(1920.0, 1080.0)), Some(egui::pos2(480.0, 114.0)));
-        assert_eq!(centered(outer, inner, egui::vec2(1366.0, 768.0)), Some(egui::pos2(203.0, 0.0)));
-        assert_eq!(centered(inner, inner, egui::vec2(1920.0, 1080.0)), None);
+    fn window_is_centered_with_its_title_bar() {
+        let place = |x: f32, y: f32| place_window(egui::ViewportBuilder::default().with_position([x, y])).position;
+        assert_eq!(place(480.0, 130.0), Some(egui::pos2(480.0, 114.0)));
+        assert_eq!(place(203.0, -26.0), Some(egui::pos2(203.0, 0.0)));
+        assert_eq!(place_window(egui::ViewportBuilder::default()).position, None);
     }
 }

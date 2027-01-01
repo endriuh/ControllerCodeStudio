@@ -164,7 +164,8 @@ const DARK_BACKGROUND: Color32 = Color32::from_rgb(0x16, 0x18, 0x1D);
 pub struct Look {
     pub font: FontId,
     pub background: Color32,
-    /// Bright texts on a dark background.
+    pub text: Color32,
+    /// The colors chosen by programs are for a dark background.
     dark: bool,
 }
 
@@ -174,6 +175,7 @@ impl Look {
         Self {
             font: FontId::new(s.console_font_size, egui::FontFamily::Name(FONT.into())),
             background: if s.dark { DARK_BACKGROUND } else { Color32::from_rgb(0xFB, 0xFB, 0xFC) },
+            text: if s.dark { Color32::from_rgb(0xD4, 0xD7, 0xDD) } else { Color32::from_rgb(0x24, 0x29, 0x2F) },
             dark: s.dark,
         }
     }
@@ -181,19 +183,18 @@ impl Look {
     /// The “Terminal” and “AI” tabs.
     pub fn terminal(s: &Settings) -> Self {
         let theme = Self::console(s);
+        let light = !s.dark && s.terminal.background.is_none();
+        let gray = s.terminal.background.unwrap_or(TerminalSettings::BACKGROUND);
         Self {
             font: FontId::new(s.terminal.font_size, egui::FontFamily::Name(crate::fonts::TERMINAL.into())),
-            background: match s.terminal.background {
-                None if !s.dark => theme.background,
-                gray => Color32::from_gray(gray.unwrap_or(TerminalSettings::BACKGROUND)),
+            background: if light { theme.background } else { Color32::from_gray(gray) },
+            text: match s.terminal.text {
+                Some([r, g, b]) => Color32::from_rgb(r, g, b),
+                None if light => Color32::BLACK,
+                None => Color32::WHITE,
             },
-            // The chosen background is always dark.
-            dark: theme.dark || s.terminal.background.is_some(),
+            dark: !light && gray <= 128,
         }
-    }
-
-    pub fn text(&self) -> Color32 {
-        if self.dark { Color32::from_rgb(0xD4, 0xD7, 0xDD) } else { Color32::from_rgb(0x24, 0x29, 0x2F) }
     }
 }
 
@@ -517,7 +518,7 @@ impl Terminal {
         if response.clicked() || response.drag_started() {
             response.request_focus();
         }
-        let (bg, fg) = (look.background, look.text());
+        let (bg, fg) = (look.background, look.text);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, bg);
         let origin = rect.min + vec2(6.0, 4.0);

@@ -13,6 +13,7 @@ use crate::project::{self, Project, Source};
 use crate::settings::Settings;
 use crate::settings_pages::{self as pages, Capture};
 use crate::text_menu::text_field;
+use crate::ui::{row_action, slider};
 use egui::{Button, ComboBox, Grid, Key, Modal, Panel, RichText, ScrollArea, TextEdit, Ui};
 use std::path::{Path, PathBuf};
 
@@ -365,14 +366,23 @@ fn modal<T>(ui: &Ui, id: &str, frame: egui::Frame, content: impl FnOnce(&mut Ui)
     r
 }
 
-/// The handle for moving the window, as wide as the title. It must be created before the buttons, so that they are above it.
+/// The space above and below the title that also moves the window.
+const TITLE_SPACE: f32 = 8.0;
+
+/// The handle for moving the window, as large as the title with the space around it. It must be created before the buttons, so that
+/// they are above it.
 fn handle(ui: &Ui) {
-    let bar = egui::Rect::from_min_size(ui.cursor().min - egui::vec2(0.0, 8.0), egui::vec2(ui.available_width(), 36.0));
-    let bar = ui.interact(bar, ui.scope_id().with("handle"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
-    if bar.dragged() {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(28.0) + 2.0 * TITLE_SPACE);
+    let bar = egui::Rect::from_min_size(ui.cursor().min - egui::vec2(0.0, TITLE_SPACE), size);
+    moves_window(ui, ui.interact(bar, ui.scope_id().with("handle"), egui::Sense::drag()));
+}
+
+fn moves_window(ui: &Ui, r: egui::Response) {
+    let r = r.on_hover_cursor(egui::CursorIcon::Grab);
+    if r.dragged() {
         ui.set_cursor_icon(egui::CursorIcon::Grabbing);
         // Before `data_mut`, because reading also locks the context.
-        let by = bar.drag_delta();
+        let by = r.drag_delta();
         ui.data_mut(|d| d.insert_temp(egui::Id::unique("window-drag"), by));
     }
 }
@@ -382,14 +392,16 @@ pub fn title(ui: &mut Ui, text: &str) {
     handle(ui);
     ui.horizontal(|ui| {
         // Selecting the text would take over dragging the window.
-        ui.add(egui::Label::new(RichText::new(text).size(20.0).strong()).selectable(false));
+        let label = egui::Label::new(RichText::new(text).size(20.0).strong()).selectable(false).sense(egui::Sense::drag());
+        let label = ui.add(label);
+        moves_window(ui, label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(Icon::CLOSE.only()).on_hover_text(tr!("common.close")).clicked() {
                 ui.close();
             }
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(TITLE_SPACE);
 }
 
 pub fn error(ui: &mut Ui, e: Option<&String>) {
@@ -712,16 +724,16 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
             if !i.is_finished() {
                 Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("versions.incomplete"));
             }
-            if i.is_managed() && app.eim.is_some() && ui.small_button(tr!("versions.repair")).on_hover_text(tr!("versions.repair_hint")).clicked() {
+            if i.is_managed() && app.eim.is_some() && row_action(ui, tr!("versions.repair")).on_hover_text(tr!("versions.repair_hint")).clicked() {
                 fix = Some(i.path.clone());
             }
             if let Some(root) = esp8266::own_root(&i.path)
-                && ui.add_enabled(!app.task_running(), Button::new(tr!("versions.repair")).small()).on_hover_text(tr!("esp8266.repair_hint")).clicked()
+                && ui.add_enabled_ui(!app.task_running(), |ui| row_action(ui, tr!("versions.repair"))).inner.on_hover_text(tr!("esp8266.repair_hint")).clicked()
             {
                 fix = Some(root.to_owned());
             }
             if let Some(r) = app.settings.idf_roots.iter().position(|r| i.path.starts_with(r))
-                && ui.small_button(tr!("versions.forget")).on_hover_text(tr!("versions.forget_hint")).clicked()
+                && row_action(ui, tr!("versions.forget")).on_hover_text(tr!("versions.forget_hint")).clicked()
             {
                 forget = Some(r);
             }
@@ -1108,18 +1120,12 @@ fn general_page(app: &mut App, ui: &mut Ui, s: &mut Settings) {
         }
     });
     ui.add_space(6.0);
-    ui.add(egui::Slider::new(&mut s.font_size, 9.0..=28.0).integer().text(tr!("settings.code_font")));
-    ui.add(egui::Slider::new(&mut s.console_font_size, 7.0..=24.0).integer().text(tr!("settings.console_font")));
+    slider(ui, &mut s.font_size, 9.0..=28.0, 1.0, tr!("settings.code_font"), |v| v.to_string());
+    slider(ui, &mut s.console_font_size, 7.0..=24.0, 1.0, tr!("settings.console_font"), |v| v.to_string());
     ui.checkbox(&mut s.autosave, tr!("settings.autosave"));
-    ui.add_enabled(
-        s.autosave,
-        egui::Slider::new(&mut s.autosave_ms, 1000..=10_000)
-            .step_by(1000.0)
-            .custom_formatter(|ms, _| format!("{}", ms / 1000.0))
-            .custom_parser(|text| text.trim_end_matches([' ', 's']).trim().replace(',', ".").parse().ok().map(|s: f64| s * 1000.0))
-            .suffix(" s")
-            .text(tr!("settings.autosave_delay")),
-    );
+    ui.add_enabled_ui(s.autosave, |ui| {
+        slider(ui, &mut s.autosave_ms, 1000..=10_000, 1000.0, tr!("settings.autosave_delay"), |ms| format!("{} s", ms / 1000.0));
+    });
     ui.checkbox(&mut s.background_index, tr!("settings.index"))
         .on_hover_text(tr!("settings.index_hint"));
     ui.checkbox(&mut s.eim_do_not_track, tr!("settings.no_tracking"));

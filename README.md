@@ -184,7 +184,10 @@ Differences from the ESP32:
 
 ## Program language
 
-The default is English; the language is changed in **Settings** (built in: Polish and English).
+The default is English, and the language is changed in **Settings**. <br>The languages available now:
+
+- English
+- Polish (Polski)
 
 At startup the program copies the built-in languages to `~/.config/ControllerCodeStudio/lang/`. <br>You can edit them there: the program does not overwrite
 changed files. <br>It restores a deleted file at the next start, and until then uses the built-in texts.
@@ -192,6 +195,8 @@ changed files. <br>It restores a deleted file at the next start, and until then 
 To add your own language, copy `en.ccsl` (JSON), e.g. as `de.ccsl`, change `language.name` and translate the texts. <br>Do not change the placeholders for
 values, e.g. `{file}`. Missing texts are shown in English. <br>A finished file is added with the **Import** button in the settings:
 it first checks that the file is correct, and keeps the replaced translation as `.bak`.
+
+If you want me to add a new language, write about it in [Issues](https://github.com/endriuh/ControllerCodeStudio/issues).
 
 ## Editor settings
 

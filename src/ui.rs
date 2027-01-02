@@ -1568,7 +1568,7 @@ impl App {
                 let cross = CLOSE_SIZE + 2.0 * s.icon_spacing;
                 // The room for the buttons of any tab, so that the widths do not depend on the selected one. Two of them also have an icon.
                 let button = |w: f32| w + 2.0 * old.button_padding.x + old.item_spacing.x;
-                let first = (width(tr!("monitor.save")).max(width(tr!("toolbar.stop"))) + 15.0).max(width(tr!("console.abort")));
+                let first = (width(tr!("monitor.save")).max(width(tr!("toolbar.stop"))).max(width(tr!("monitor.resume"))) + 15.0).max(width(tr!("console.abort")));
                 let buttons = button(first) + button(width(tr!("console.clear")));
                 let labels: Vec<_> = tabs.iter().map(|(_, label)| width(label)).collect();
                 let widest = labels.iter().copied().fold(0.0, f32::max);
@@ -1706,6 +1706,13 @@ impl App {
                 }
             } else if on_start && ui.add(Icon::CLOSE.only()).on_hover_text(tr!("console.close")).clicked() {
                 self.task = None;
+            } else if monitor {
+                // Another task or the debugger may be using the port.
+                let free = !self.task_running() && self.debug.is_none();
+                let resume = ui.add_enabled(free, Icon::PLAY.button(tr!("monitor.resume"))).on_hover_text(tr!("monitor.resume_hint"));
+                if resume.clicked() {
+                    self.resume_monitor();
+                }
             }
             if exit.is_some_and(|c| c != 0) && progress.is_some() && ui.button(tr!("console.retry")).on_hover_text(tr!("console.retry_hint")).clicked() {
                 self.retry_task();

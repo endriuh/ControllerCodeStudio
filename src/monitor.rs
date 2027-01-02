@@ -36,6 +36,7 @@ impl Default for Options {
     }
 }
 
+#[derive(Clone)]
 struct Line {
     time: DateTime<Local>,
     /// It comes from the board and not from the earlier build or flashing.
@@ -112,6 +113,11 @@ impl Log {
         let mut log = Self::default();
         log.set_options(options);
         log
+    }
+
+    /// The log of a monitor started again: it begins with the lines of this one.
+    pub fn resumed(&self) -> Self {
+        Self { lines: self.lines.clone(), ..Self::new(self.options.clone()) }
     }
 
     pub fn options(&self) -> &Options {
@@ -402,6 +408,23 @@ mod tests {
         assert_eq!(time.len() + 1, TIME_WIDTH);
         assert_eq!(rows[0], format!("{time} progr. 20%"));
         assert!(rows[1].ends_with(" after") && rows[1].len() == TIME_WIDTH + 5, "{rows:?}");
+    }
+
+    #[test]
+    fn resumed_log_keeps_the_lines() {
+        let mut old = log(Options { levels: levels("E"), ..Default::default() });
+        old.feed(b"I (1) a: x\r\nE (2) a: y\r\nesp> ");
+        old.finish(b"[end]\r\n");
+        let mut new = old.resumed();
+        // The new output is not from the board until the monitor starts.
+        new.feed(b"I (1) b: build\r\n");
+        new.feed(START);
+        new.feed(b"I (1) a: z\r\nE (3) a: w\r\n");
+        let text = plain(&new.replay());
+        for (line, shown) in [("a: x", false), ("a: y", true), ("esp> ", true), ("[end]", true), ("b: build", true), ("a: z", false), ("a: w", true)] {
+            assert_eq!(text.contains(line), shown, "{line}: {text}");
+        }
+        assert!(!new.finished && new.saving().is_none());
     }
 
     #[test]

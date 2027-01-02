@@ -596,6 +596,8 @@
   "monitor.info": "informacje",
   "monitor.level_hint": "Pokaż linie poziomu: {name}. Linie bez poziomu, np. z printf, widać zawsze.",
   "monitor.levels": "Poziom",
+  "monitor.resume": "Wznów",
+  "monitor.resume_hint": "Uruchamia monitor portu ponownie, bez kompilacji i wgrywania. Tekst w konsoli zostaje.",
   "monitor.save": "Zapisz log",
   "monitor.save_failed": "Nie udało się zapisać logu {path}: {error}",
   "monitor.save_hint": "Zapisz do pliku cały log, bez filtra i z godziną przy każdej linii. Dalsze linie są dopisywane, aż zakończysz zapis lub monitor.",

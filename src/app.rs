@@ -11,6 +11,7 @@ use crate::fixes::{self, Change, QuickFix};
 use crate::lsp::{self, Client, Incoming};
 use crate::project::{self, Project};
 use crate::fonts::Font;
+use crate::monitor::Log;
 use crate::settings::{PanelTabs, Settings};
 use crate::snippets;
 use crate::symbols::{self, Location, word_at};
@@ -346,6 +347,8 @@ pub struct App {
     pub fonts: Vec<Font>,
     /// The fonts given to `egui`: of the terminal and of its preview in the settings.
     installed_fonts: (Font, Font),
+    /// The earlier lines for the monitor that is about to start.
+    resumed_log: Option<(Log, (u16, u16))>,
     /// The assistant started in the “AI” tab.
     pub ai: Option<crate::ai::Chat>,
     pub focus_terminal: bool,
@@ -477,6 +480,7 @@ impl App {
             icon: crate::ui::load_icon(ctx),
             fonts: vec![],
             installed_fonts: (font.clone(), font),
+            resumed_log: None,
             settings,
             languages,
             ports: vec![],
@@ -1144,7 +1148,8 @@ impl App {
         self.build_problems.clear();
         // In English, like everything that `idf.py` prints later.
         let intro = if t.kind == TaskKind::Configure { "Reloading CMake, please wait..." } else { "" };
-        let log = (t.kind == TaskKind::Monitor).then(|| self.monitor.clone());
+        let resumed = self.resumed_log.take();
+        let log = (t.kind == TaskKind::Monitor).then(|| resumed.unwrap_or_else(|| (Log::new(self.monitor.clone()), Terminal::SIZE)));
         match Terminal::spawn_with(&t.title, &t.argv, &t.cwd, &env, intro, log, self.repainter()) {
             Ok(term) => {
                 self.focus_terminal = matches!(t.kind, TaskKind::Menuconfig | TaskKind::Monitor);
@@ -1850,6 +1855,17 @@ impl App {
 
     pub fn monitor(&mut self) {
         self.idf(TaskKind::Monitor, tr!("task.monitor"), &["monitor"]);
+    }
+
+    /// Starts an ended monitor again, without building or flashing. The text in the console stays.
+    pub fn resume_monitor(&mut self) {
+        if self.task_running() {
+            return;
+        }
+        if let Some(t) = self.idf_task(TaskKind::Monitor, tr!("task.monitor"), &["monitor"]) {
+            self.resumed_log = self.monitor_terminal().and_then(Terminal::resumed_log);
+            self.start_pending(t);
+        }
     }
 
     /// The serial monitor terminal, also a finished one if it is still in the “Console”.

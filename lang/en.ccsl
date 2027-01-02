@@ -596,6 +596,8 @@
   "monitor.info": "information",
   "monitor.level_hint": "Show lines of level: {name}. Lines without a level, e.g. from printf, are always visible.",
   "monitor.levels": "Level",
+  "monitor.resume": "Resume",
+  "monitor.resume_hint": "Starts the port monitor again, without building or flashing. The text in the console stays.",
   "monitor.save": "Save log",
   "monitor.save_failed": "Cannot save the log {path}: {error}",
   "monitor.save_hint": "Save the whole log to a file, unfiltered and with the time of each line. New lines are appended until you stop saving or the monitor ends.",

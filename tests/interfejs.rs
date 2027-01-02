@@ -1258,6 +1258,15 @@ fn output_file_is_shown_and_flashed() {
         assert!(text(&h).contains("write_flash"));
     }
 
+    // “Resume” runs only the monitor, and the earlier text stays above the new one.
+    assert_eq!(text(&h).matches("Hellofromtheboard").count(), 1);
+    h.run_steps(3);
+    h.get_by_label("Resume").click();
+    wait(&mut h, "resumed monitor", 10, |h| !h.state().task_running() && text(h).matches("Hellofromtheboard").count() == 2);
+    assert_eq!(text(&h).matches("write_flash").count(), 1, "{}", text(&h));
+    h.run_steps(3);
+    assert!(h.query_by_label("Resume").is_some());
+
     // A program for another chip cannot be flashed, and the right one can again.
     let other = t.path().join("other.bin");
     app[12] = 5;
@@ -6660,13 +6669,16 @@ fn monitor_filters_and_saves_log() {
     h.run_steps(3);
     assert!(!text(&h).contains("retrying"), "{}", text(&h));
 
-    // The button ends the monitor and disappears with it, and the text stays.
+    // The button ends the monitor and gives way to “Resume”, and the text stays.
     start(&mut h);
     wait(&mut h, "third monitor", 10, |h| text(h).contains("retrying") && stops(h) == 2);
     h.get_all_by_label("Stop").last().unwrap().click();
     wait(&mut h, "end of the monitor", 10, |h| !h.state().task_running());
     h.run_steps(3);
     assert!(stops(&h) == 1 && h.query_by_label("Abort").is_none() && text(&h).contains("retrying"));
+    let (resume, clear) = (h.get_by_label("Resume").rect(), h.get_by_label("Clear").rect());
+    assert!((resume.right() - stop.right()).abs() < 1.0 && resume.top() == clear.top(), "{resume:?} {stop:?}");
+    shot(&mut h, "monitor-resume");
 }
 
 /// The partition table window: a ready-made ESP-IDF table, errors shown live and saving to `partitions.csv` and `sdkconfig`.

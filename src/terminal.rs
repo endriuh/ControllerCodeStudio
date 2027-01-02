@@ -203,6 +203,9 @@ fn nz(v: u16) -> NonZeroU16 {
 }
 
 impl Terminal {
+    /// Columns and rows until the first drawing.
+    pub const SIZE: (u16, u16) = (120, 30);
+
     pub fn spawn(
         title: &str,
         argv: &[String],
@@ -213,17 +216,18 @@ impl Terminal {
         Self::spawn_with(title, argv, cwd, env, "", None, repaint)
     }
 
-    /// Like [`Self::spawn`], but with the line `intro` visible before the program prints anything, and the serial monitor settings `log`.
+    /// Like [`Self::spawn`], but with the line `intro` visible before the program prints anything, and the serial monitor log with the size of its screen.
+    /// The lines already in the log are visible from the beginning.
     pub fn spawn_with(
         title: &str,
         argv: &[String],
         cwd: &Path,
         env: &[(String, String)],
         intro: &str,
-        log: Option<monitor::Options>,
+        log: Option<(Log, (u16, u16))>,
         repaint: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let (cols, rows) = (120, 30);
+        let (log, (cols, rows)) = log.map_or((None, Self::SIZE), |(log, size)| (Some(log), size));
         let err = |e: anyhow::Error| tr!("terminal.start_failed", title, error = e);
         let pair = native_pty_system()
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -250,7 +254,13 @@ impl Terminal {
             parser.lock().unwrap().process(format!("\x1b[36m{intro}\x1b[0m\r\n\r\n").as_bytes());
         }
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let log = log.map(|o| Arc::new(Mutex::new(Log::new(o))));
+        let log = log.map(|mut log| {
+            let mut p = parser.lock().unwrap();
+            p.process(&log.replay());
+            // The earlier terminal has already answered these queries.
+            p.callbacks_mut().0.clear();
+            Arc::new(Mutex::new(log))
+        });
         let repaint = Arc::new(repaint);
         let (input, input_rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
@@ -455,6 +465,11 @@ impl Terminal {
     /// The serial monitor log. Hold it briefly: the thread reading the output is waiting for it.
     pub fn log(&self) -> Option<std::sync::MutexGuard<'_, Log>> {
         self.log.as_ref().map(|l| l.lock().unwrap())
+    }
+
+    /// The log and the screen size for a monitor started again in place of this one.
+    pub fn resumed_log(&self) -> Option<(Log, (u16, u16))> {
+        self.log().map(|l| (l.resumed(), self.size))
     }
 
     /// Changes the time and the filter of the monitor, and lays out the screen anew from the remembered lines.

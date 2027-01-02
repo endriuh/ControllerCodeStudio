@@ -27,6 +27,8 @@ const TREE_INDENT: f32 = 14.0;
 const TOOLBAR_BACK: f32 = 15.0;
 /// The side of the square ✖ on a tab.
 const CLOSE_SIZE: f32 = 18.0;
+/// The height of the tabs of open files.
+const TAB_HEIGHT: f32 = 24.0;
 /// The background of the main buttons.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x6B, 0x40);
 /// The background of buttons that delete something irreversibly.
@@ -1108,8 +1110,9 @@ impl App {
         });
         ui.separator();
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-            compact_rows(ui);
-            ui.spacing_mut().item_spacing.y = 1.0;
+            // One pixel above and below the icon.
+            let s = ui.spacing_mut();
+            (s.button_padding, s.interact_size.y, s.item_spacing.y) = (vec2(8.0, 1.0), 18.0, 1.0);
             // The project node is not a directory, so in `expanded` it is marked by the `.ccsproj` file.
             if self.tree_root(ui, &file, &name, 0, None) {
                 if let Some(idf) = idf
@@ -1310,6 +1313,9 @@ impl App {
         let mut close = None;
         // An ordinary mouse wheel scrolls horizontally, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
+        // The tabs are lower than ordinary buttons, as tall as rows of the lists.
+        ui.spacing_mut().button_padding.y = (TAB_HEIGHT - CLOSE_SIZE) / 2.0;
+        ui.spacing_mut().interact_size.y = TAB_HEIGHT;
         let id = ui.scope_id().with("tab-scroll");
         // The offset and the width of all tabs from the previous frame.
         let (offset, content) = ui.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or_default();

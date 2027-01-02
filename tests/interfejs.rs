@@ -7050,9 +7050,11 @@ fn random_editing_with_folded_blocks() {
         match random(10) {
             0..=2 => {
                 let name = if random(3) > 0 { "Fold block" } else { "Unfold block" };
-                let count = h.query_all_by_label(name).count();
-                if count > 0 {
-                    click(&mut h, name, random(count));
+                // A sign scrolled under the tabs is not visible, and a click would hit a tab.
+                let top = h.query_all_by_label_contains("a.cpp").map(|n| n.rect()).find(|r| r.left() > 200.0).unwrap().bottom() + 4.0;
+                let seen: Vec<_> = h.query_all_by_label(name).enumerate().filter(|(_, n)| n.rect().top() >= top).map(|(n, _)| n).collect();
+                if !seen.is_empty() {
+                    click(&mut h, name, seen[random(seen.len())]);
                 }
             }
             3..=6 => h.key_press_modifiers(if random(4) == 0 { Modifiers::SHIFT } else { Modifiers::NONE }, keys[random(keys.len())]),
@@ -7064,6 +7066,7 @@ fn random_editing_with_folded_blocks() {
             }
         }
         h.run_steps(3);
+        assert_eq!(h.state().active, i, "step {step}");
         let d = &h.state().docs[i];
         assert!(d.blocks.hiding(d.cursor).is_none(), "step {step}: {}", marked(&h));
     }
@@ -7342,4 +7345,22 @@ fn esp8266_online_install() {
     finish_task(&mut h, "repair");
     let env = controller_code_studio::idf::load_env(&sdk).unwrap();
     assert!(env.has_toolchain("esp8266") && env.has_python() && env.find("clangd").is_some() && sdk.path.join("tools/idf.py").is_file());
+}
+
+/// Rows of the file tree leave one pixel above and below the icon, and the tabs of open files are as tall as the rows used to be.
+#[test]
+fn tree_rows_are_lower_than_file_tabs() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    h.run_steps(5);
+    let height = |h: &H, name: &str, left: bool| {
+        h.query_all_by_label_contains(name).map(|n| n.rect()).find(|r| (r.left() < 200.0) == left && r.top() > 60.0).unwrap().height()
+    };
+    let rows = ["esp-idf", "main", "led.c", "CMakeLists.txt"].map(|n| height(&h, n, true));
+    let tab = height(&h, "main.c", false);
+    shot(&mut h, "tree-rows");
+    assert!(rows.iter().all(|r| (r - 18.0).abs() < 0.1) && (tab - 24.0).abs() < 0.1, "{rows:?} {tab}");
 }

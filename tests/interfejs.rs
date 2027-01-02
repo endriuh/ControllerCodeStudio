@@ -1085,6 +1085,162 @@ fn project_menu_lists_idf_commands() {
     }
 }
 
+/// The close button of a window lies on the handle for moving it, but has the usual cursor.
+#[test]
+fn close_button_has_an_arrow_cursor() {
+    use controller_code_studio::dialogs::Dialog;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.state_mut().dialog = Some(Dialog::License);
+    h.run_steps(4);
+    let close = h.get_by_label("✖").rect().center();
+    let cursor = |h: &mut H, at| {
+        h.hover_at(at);
+        h.run_steps(3);
+        h.output().platform_output.cursor_icon
+    };
+    assert_eq!(cursor(&mut h, close), egui::CursorIcon::Default);
+    assert_eq!(cursor(&mut h, close - egui::vec2(100.0, 0.0)), egui::CursorIcon::Grab);
+}
+
+/// The “Project” menu shows the built file and flashes a chosen one. The SDK is replaced by a script that prints its arguments.
+#[cfg(unix)]
+#[test]
+fn output_file_is_shown_and_flashed() {
+    use controller_code_studio::dialogs::Dialog;
+    use egui_kittest::kittest::NodeT;
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let bin = t.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let python = "#!/bin/sh\n[ \"$1\" = -I ] && exec python3 \"$@\"\necho \"ARGS $*\"\n\
+                  case \"$*\" in *esptool*bad.bin) exit 2;; *monitor*) echo 'Executing action: monitor'; echo 'Hello from the board';; esac\n";
+    std::fs::write(bin.join("python"), python).unwrap();
+    std::fs::set_permissions(bin.join("python"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    // A real environment that loads later would replace this one.
+    wait(&mut h, "environment", 60, |h| h.state().env.is_some() || h.state().env_error.is_some());
+    h.state_mut().env = Some(Env { vars: vec![("PATH".into(), path)], idf: t.path().join("idf") });
+    h.state_mut().project.as_mut().unwrap().port = "/dev/trial".into();
+    h.state_mut().toasts.clear();
+    h.run_steps(3);
+    let menu = |h: &mut H| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Project").click();
+        h.run_steps(3);
+    };
+    menu(&mut h);
+    assert!(h.get_by_label("Show output file").accesskit_node().is_disabled());
+    // The second click closes the menu.
+    menu(&mut h);
+
+    let mut app = vec![0; 40];
+    app[..2].copy_from_slice(&[0xE9, 4]);
+    app[32..36].copy_from_slice(&[0x32, 0x54, 0xCD, 0xAB]);
+    let file = std::fs::canonicalize(&p).unwrap().join("build/sample.bin");
+    std::fs::write(&file, &app).unwrap();
+    std::fs::write(p.join("build/flasher_args.json"), r#"{"app": {"offset": "0x20000", "file": "sample.bin"}}"#).unwrap();
+    menu(&mut h);
+    let (erase, show, flash) = ("Erase flash memory…", "Show output file", "Flash output file…");
+    let tops = [erase, show, flash].map(|l| h.get_by_label_contains(l).rect().top());
+    assert!(tops.is_sorted() && tops[1] - tops[0] > tops[2] - tops[1], "no separator: {tops:?}");
+    h.get_by_label(show).hover();
+    h.run_steps(30);
+    assert!(h.query_by_label(&file.display().to_string()).is_some());
+    shot(&mut h, "output-file-menu");
+    h.get_by_label_contains(flash).click();
+    h.run_steps(4);
+    shot(&mut h, "flash-file");
+    let window = |h: &H| match &h.state().dialog {
+        Some(Dialog::FlashFile(w)) => Some((w.path.clone(), w.address.clone())),
+        _ => None,
+    };
+    assert_eq!(window(&h), Some((file.display().to_string(), "0x20000".into())));
+    // The toolbar has a button with the same text, and the window is drawn after it.
+    let button = |h: &H| h.get_all_by_label("Flash").last().unwrap().rect();
+    let (a, b, c) = (button(&h), h.get_by_label("Flash and monitor").rect(), h.get_by_label("Close").rect());
+    assert!(a.right() < b.left() && b.right() < c.left() && a.top() == c.top(), "{a:?} {b:?} {c:?}");
+    h.get_all_by_label("Flash").last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none() && h.state().tab == Tab::Build && h.state().show_bottom);
+    wait(&mut h, "flashing", 10, |h| !h.state().task_running());
+    let text = |h: &H| h.state().task.as_ref().unwrap().term.text().split_whitespace().collect::<String>();
+    let sent = format!("ARGS-mesptool--chipesp32-p/dev/trial-b460800write_flash0x20000{}", file.display());
+    assert!(text(&h).contains(&sent), "{}", text(&h));
+    assert!(!text(&h).contains("monitor"));
+
+    // Another file: an unknown one needs an address, and a failed write does not start the monitor.
+    let bad = t.path().join("bad.bin");
+    std::fs::write(&bad, "text").unwrap();
+    for (file, address, monitor) in [(&bad, "0x3000", false), (&file, "", true)] {
+        menu(&mut h);
+        h.get_by_label_contains(flash).click();
+        h.run_steps(3);
+        if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+            w.path = file.display().to_string();
+        }
+        h.run_steps(3);
+        if !address.is_empty() {
+            assert_eq!(window(&h).unwrap().1, "");
+            assert!(h.get_by_label("Flash and monitor").accesskit_node().is_disabled());
+            shot(&mut h, "flash-file-unknown");
+            for (text, off) in [("0x3001", true), (address, false)] {
+                if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+                    w.address = text.into();
+                }
+                h.run_steps(3);
+                assert_eq!(h.get_by_label("Flash and monitor").accesskit_node().is_disabled(), off, "{text}");
+            }
+        }
+        h.get_by_label("Flash and monitor").click();
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none());
+        wait(&mut h, "flashing and the monitor", 10, |h| !h.state().task_running());
+        assert!(h.state().task.as_ref().unwrap().kind == TaskKind::Monitor);
+        assert_eq!(text(&h).contains("Hellofromtheboard"), monitor, "{}", text(&h));
+        assert!(text(&h).contains("write_flash"));
+    }
+
+    // A program for another chip cannot be flashed, and the right one can again.
+    let other = t.path().join("other.bin");
+    app[12] = 5;
+    std::fs::write(&other, &app).unwrap();
+    menu(&mut h);
+    h.get_by_label_contains(flash).click();
+    h.run_steps(3);
+    for (path, right) in [(&other, false), (&file, true), (&other, false)] {
+        if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+            w.path = path.display().to_string();
+        }
+        h.run_steps(3);
+        assert_eq!(window(&h).unwrap().1, "0x20000");
+        assert_eq!(h.query_by_label_contains("The file is for a different chip: ESP32-C3, and the project is for the ESP32.").is_none(), right);
+        assert_eq!(h.query_by_label_contains("The file is for the ESP32, the same chip").is_some(), right);
+        assert_eq!(h.get_by_label("Flash and monitor").accesskit_node().is_disabled(), !right);
+        assert_eq!(h.get_all_by_label("Flash").last().unwrap().accesskit_node().is_disabled(), !right);
+    }
+    shot(&mut h, "flash-file-other-chip");
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+
+    // While another task is running the window stays with the chosen file.
+    h.state_mut().start_task(TaskKind::Build, "trial", vec!["sleep".into(), "30".into()], "/".into());
+    menu(&mut h);
+    h.get_by_label_contains(flash).click();
+    h.run_steps(3);
+    h.get_all_by_label("Flash").last().unwrap().click();
+    h.run_steps(3);
+    assert!(window(&h).is_some() && !h.state().toasts.is_empty());
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    h.state_mut().stop_task();
+}
+
 /// With an open project the settings window has pages, and ESP32 is one of them instead of a menu.
 #[test]
 fn project_settings_window_has_pages() {
@@ -1862,6 +2018,36 @@ fn idf_missing_include_is_offered() {
 }
 
 /// Building and code analysis for a chip with a RISC-V core.
+/// Checks with files from a real build that the flashing window accepts them only for the chip they were built for.
+fn files_suit_only(h: &mut H, files: &[PathBuf], target: &str) {
+    use controller_code_studio::dialogs::Dialog;
+    use egui_kittest::kittest::NodeT;
+    for chip in [target, "esp32s3"] {
+        h.state_mut().project.as_mut().unwrap().target = chip.into();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Project").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Flash output file…").click();
+        h.run_steps(3);
+        for file in files {
+            if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+                w.path = file.display().to_string();
+            }
+            h.run_steps(3);
+            if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+                w.address = "0x0".into();
+            }
+            h.run_steps(3);
+            let what = format!("{} for {chip}", file.display());
+            assert_eq!(h.query_by_label_contains("The file is for a different chip").is_none(), chip == target, "{what}");
+            assert_eq!(h.query_by_label_contains("the same chip as in the project").is_some(), chip == target, "{what}");
+            assert_eq!(h.get_by_label("Flash and monitor").accesskit_node().is_disabled(), chip != target, "{what}");
+        }
+        h.get_by_label("Close").click();
+        h.run_steps(3);
+    }
+    h.state_mut().project.as_mut().unwrap().target = target.into();
+}
+
 fn riscv_builds(target: &str) {
     let t = tempfile::tempdir().unwrap();
     let mut h = harness(&t.path().join("cfg"));
@@ -1889,6 +2075,9 @@ fn riscv_builds(target: &str) {
     wait(&mut h, "program size", 20, |h| h.state().size.is_some());
     let regions = &h.state().size.as_ref().unwrap().now.regions;
     assert!(regions.len() == 2 && regions[1].name.ends_with("RAM") && regions[1].used > 0 && regions[1].used < regions[1].total, "{regions:?}");
+    h.state_mut().idf(TaskKind::Other, "merge", &["merge-bin"]);
+    finish_task(&mut h, "merging");
+    files_suit_only(&mut h, &["riscv.bin", "bootloader/bootloader.bin", "merged-binary.bin"].map(|f| dir.join("build").join(f)), target);
 }
 
 #[test]
@@ -3862,6 +4051,19 @@ fn renaming_file_updates_includes() {
     assert_eq!(read(&cmake), "idf_component_register(SRCS \"main.c\" \"lamp.c\")\n");
     assert!(h.state().docs.iter().any(|d| d.path == cmake && d.text.contains("lamp.c") && !d.dirty()));
     assert!(h.state().toasts.iter().any(|t| t.text == "Updated CMake paths: 1, files: 1"));
+
+    // The main file is also named in the main CMake file, without its directory.
+    let top = p.join("CMakeLists.txt");
+    let text = read(&top);
+    std::fs::write(&top, format!("{text}set(MAIN_FILE \"main.c\")\n")).unwrap();
+    let what = controller_code_studio::dialogs::Prompt::Move(p.join("main/main.c"));
+    h.state_mut().dialog = Some(controller_code_studio::dialogs::Dialog::prompt(what, "start.c"));
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(read(&top), format!("{text}set(MAIN_FILE \"start.c\")\n"));
+    assert_eq!(read(&cmake), "idf_component_register(SRCS \"start.c\" \"lamp.c\")\n");
+    assert!(h.state().toasts.iter().any(|t| t.text == "Updated CMake paths: 2, files: 2"));
 }
 
 /// Suggestions show only what can be used in the file: without names from headers not included and without `CONFIG_…`.
@@ -6939,6 +7141,8 @@ fn esp8266_builds(name: &str, kind: &str) {
     assert!(size.regions.iter().all(|r| r.used > 0 && r.used < r.total), "{size:?}");
     h.run_steps(3);
     shot(&mut h, &format!("esp8266-{name}"));
+    let build = h.state().dir().join("build");
+    files_suit_only(&mut h, &[build.join(format!("{name}.bin")), build.join("bootloader/bootloader.bin")], "esp8266");
 
     if kind.contains("C++") {
         return;

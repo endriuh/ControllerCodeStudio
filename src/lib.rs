@@ -17,6 +17,7 @@ pub mod diff_view;
 pub mod editor;
 pub mod esp8266;
 pub mod fixes;
+mod flash_file;
 pub mod fonts;
 pub mod git;
 pub mod git_ui;

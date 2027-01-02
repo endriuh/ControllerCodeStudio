@@ -157,6 +157,8 @@ pub enum Pick {
     Log,
     /// The file for the list from the “Problems” tab.
     Problems,
+    /// The `.bin` file to flash.
+    Firmware,
 }
 
 /// A row of the “Problems” tab. The order of the fields is the order of sorting.
@@ -703,6 +705,7 @@ impl App {
             Pick::Language => {
                 Box::pin(dialog.set_title(tr!("pick.language")).add_filter("CCSL", &["ccsl"]).pick_file())
             }
+            Pick::Firmware => Box::pin(dialog.set_title(tr!("flash_file.pick")).add_filter("BIN", &["bin"]).pick_file()),
             Pick::NewPatch => Box::pin(dialog.set_title(tr!("git.create_patch")).set_file_name("changes.patch").save_file()),
             Pick::Patch => Box::pin(dialog.set_title(tr!("git.apply_patch")).pick_file()),
             Pick::Log => {
@@ -1188,55 +1191,108 @@ impl App {
         if p.is_empty() { self.ports.first().cloned() } else { Some(p) }
     }
 
-    /// Runs `idf.py` with the given commands.
-    pub fn idf(&mut self, kind: TaskKind, title: &str, commands: &[&str]) {
-        let Some(project) = self.project.clone() else { return };
-        let family = project.family();
-        // The menu shows only the commands the SDK has.
-        let Some(names) = commands.iter().map(|c| if *c == project.target { Some(*c) } else { family.command(c) }).collect::<Option<Vec<_>>>() else {
-            return self.toast(tr!("esp8266.no_command", command = commands.join(" ")), true);
-        };
+    /// The SDK environment for a task. Without it the user sees the reason.
+    fn task_env(&mut self) -> Option<Env> {
         let Some(env) = self.env.clone() else {
             let e = self.env_error.clone().unwrap_or(tr!("idf.env_still_loading").into());
             self.toast(e, true);
-            return;
+            return None;
         };
         if !env.has_python() {
             self.dialog = Some(Dialog::BrokenPython);
-            return;
+            return None;
         }
+        Some(env)
+    }
+
+    /// The port for a task that connects to the board. Without it the user sees the reason.
+    fn task_port(&mut self) -> Option<String> {
+        if self.debug.is_some() {
+            self.toast(tr!("debug.busy"), true);
+            return None;
+        }
+        let port = self.port();
+        if port.is_none() {
+            self.toast(tr!("task.no_port"), true);
+        }
+        port
+    }
+
+    /// Runs `idf.py` with the given commands.
+    pub fn idf(&mut self, kind: TaskKind, title: &str, commands: &[&str]) {
+        if let Some(t) = self.idf_task(kind, title, commands) {
+            self.start_pending(t);
+        }
+    }
+
+    /// Writes a ready `.bin` file to the board and then, with `monitor`, opens the port monitor. Returns whether it has started.
+    pub fn flash_file(&mut self, file: &Path, at: u32, monitor: bool) -> bool {
+        // The monitor makes way for the next task.
+        if self.task.as_ref().is_some_and(|t| t.term.running() && t.kind != TaskKind::Monitor) {
+            self.toast(tr!("task.still_running"), true);
+            return false;
+        }
+        let Some(project) = self.project.clone() else { return false };
+        let Some(env) = self.task_env() else { return false };
+        let Some(port) = self.task_port() else { return false };
+        let argv = match crate::flash_file::command(&env, &project.target, &port, project.flash_baud, file, at) {
+            Ok(a) => a,
+            Err(e) => {
+                self.toast(e, true);
+                return false;
+            }
+        };
+        let task = if monitor {
+            let Some(next) = self.idf_task(TaskKind::Monitor, tr!("flash_file.task_monitor"), &["monitor"]) else { return false };
+            PendingTask { argv: crate::flash_file::in_turn(argv, next.argv.clone()), ..next }
+        } else {
+            PendingTask { kind: TaskKind::Flash, title: tr!("flash_file.title").into(), argv, cwd: project.dir().to_owned(), port: None }
+        };
+        self.start_pending(task);
+        true
+    }
+
+    /// Prepares `idf.py` with the given commands. Without the result the user sees the reason.
+    fn idf_task(&mut self, kind: TaskKind, title: &str, commands: &[&str]) -> Option<PendingTask> {
+        let project = self.project.clone()?;
+        let family = project.family();
+        // The menu shows only the commands the SDK has.
+        let Some(names) = commands.iter().map(|c| if *c == project.target { Some(*c) } else { family.command(c) }).collect::<Option<Vec<_>>>() else {
+            self.toast(tr!("esp8266.no_command", command = commands.join(" ")), true);
+            return None;
+        };
+        let env = self.task_env()?;
         if !env.has_toolchain(&project.target) && kind != TaskKind::Monitor {
             self.dialog = Some(Dialog::MissingToolchain);
-            return;
+            return None;
         }
         if !self.save_all() {
-            return;
+            return None;
         }
         if let Some(release) = project::release_in_args(&project.idf_args)
             && let Err(e) = project::apply_release(project.dir(), release)
         {
-            return self.toast(e.to_string(), true);
+            self.toast(e.to_string(), true);
+            return None;
         }
         let monitor_baud = if commands.contains(&"monitor") { project.monitor_baud } else { 0 };
         if family == Family::Esp8266
             && monitor_baud > 0
             && let Err(e) = esp8266::set_monitor_baud(project.dir(), monitor_baud)
         {
-            return self.toast(e.to_string(), true);
+            self.toast(e.to_string(), true);
+            return None;
         }
         let mut argv = match env.idf_py() {
             Ok(a) => a,
-            Err(e) => return self.toast(e, true),
+            Err(e) => {
+                self.toast(e, true);
+                return None;
+            }
         };
         let mut port = None;
         if commands.iter().any(|c| needs_port(c)) {
-            if self.debug.is_some() {
-                return self.toast(tr!("debug.busy"), true);
-            }
-            let Some(p) = self.port() else {
-                self.toast(tr!("task.no_port"), true);
-                return;
-            };
+            let p = self.task_port()?;
             argv.extend(["-p".into(), p.clone()]);
             port = (family == Family::Esp8266).then_some(p);
             if project.flash_baud > 0 {
@@ -1250,7 +1306,7 @@ impl App {
                 argv.extend(["--monitor-baud".into(), monitor_baud.to_string()]);
             }
         }
-        self.start_pending(PendingTask { kind, title: title.into(), argv, cwd: project.dir().to_owned(), port });
+        Some(PendingTask { kind, title: title.into(), argv, cwd: project.dir().to_owned(), port })
     }
 
     pub fn build(&mut self) {
@@ -3004,6 +3060,7 @@ impl App {
                 (Pick::ProjectParent, Some(Dialog::NewProject(n))) => n.parent = path.display().to_string(),
                 (Pick::ProjectParent, Some(Dialog::Import(n))) => n.parent = path.display().to_string(),
                 (Pick::ProjectParent, Some(Dialog::Settings(w))) => w.options.projects_dir = path,
+                (Pick::Firmware, Some(Dialog::FlashFile(w))) => w.path = path.display().to_string(),
                 (Pick::ImportSource, Some(Dialog::Import(n))) => n.from = path.display().to_string(),
                 (Pick::InstallRoot, Some(Dialog::Idf(m))) => m.root = path.display().to_string(),
                 (Pick::InstallRoot, Some(Dialog::Settings(w))) => w.manager().root = path.display().to_string(),

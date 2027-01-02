@@ -53,6 +53,9 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
 - **ESP-IDF commands** – the “Project” menu also builds and flashes only parts of the program, shows its size by
   components and files, creates a single `.bin` or UF2 file and reads the chip diagnostics.
   The Debug or Release mode is chosen in the project settings.
+- **Output file** – “Project → Show output file” opens the folder with the built `.bin` file. <br>“Flash output file” writes any `.bin` file to the board
+  without building, also together with the port monitor. <br>The program recognizes whether the file has only the program or the whole flash image and sets
+  the address, which can be changed. <br>It also checks for which chip the file was built and does not flash a file for a different chip than the one in the project.
 - **Board reset** – the “Reset” button starts the program on the board from the beginning, without flashing. <br>It also works while the monitor is open.
 - **Debugger** – clicking a line number adds a breakpoint, and F6 (or the “Debug” button) builds, flashes and starts the program under GDB. <br>The “Debug” tab shows the call stack, variables with structure fields, your own expressions and the program output; F10, F11 and Shift+F11 step through the program.
   The “Memory” switch shows the chip memory at a given address or expression as 8, 16 or 32-bit values and characters, and highlights with color the values changed

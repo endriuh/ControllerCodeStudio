@@ -28,6 +28,7 @@ pub enum Dialog {
     Delete(PathBuf),
     ChangeTarget(String),
     EraseFlash,
+    FlashFile(Box<crate::flash_file::Window>),
     /// The question about enabling GDB Stub for a board without JTAG.
     GdbStub,
     MissingToolchain,
@@ -288,6 +289,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         None => Next::Keep(Dialog::EraseFlash),
                     }
                 }
+                Dialog::FlashFile(w) => crate::flash_file::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::FlashFile(w))),
                 Dialog::GdbStub => match confirm(ui, tr!("debug.stub_title"), tr!("debug.stub_text"), tr!("debug.stub_button"), crate::ui::ACCENT) {
                     Some(true) => {
                         app.enable_gdb_stub();
@@ -370,7 +372,7 @@ fn modal<T>(ui: &Ui, id: &str, frame: egui::Frame, content: impl FnOnce(&mut Ui)
 const TITLE_SPACE: f32 = 8.0;
 
 /// The handle for moving the window, as large as the title with the space around it. It must be created before the buttons, so that
-/// they are above it.
+/// they are above it. The buttons set their own cursor, because the handle under them is hovered too.
 fn handle(ui: &Ui) {
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(28.0) + 2.0 * TITLE_SPACE);
     let bar = egui::Rect::from_min_size(ui.cursor().min - egui::vec2(0.0, TITLE_SPACE), size);
@@ -396,7 +398,7 @@ pub fn title(ui: &mut Ui, text: &str) {
         let label = ui.add(label);
         moves_window(ui, label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(Icon::CLOSE.only()).on_hover_text(tr!("common.close")).clicked() {
+            if ui.add(Icon::CLOSE.only()).on_hover_text(tr!("common.close")).on_hover_cursor(egui::CursorIcon::Default).clicked() {
                 ui.close();
             }
         });
@@ -1520,9 +1522,10 @@ fn menuconfig(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new("MenuConfig").size(20.0).strong()).selectable(false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = ui.add(Icon::CLOSE.only()).on_hover_text(tr!("menuconfig.close_hint")).clicked();
+                close = ui.add(Icon::CLOSE.only()).on_hover_text(tr!("menuconfig.close_hint")).on_hover_cursor(egui::CursorIcon::Default).clicked();
                 if t.term.running() {
-                    abort = ui.button(tr!("console.abort")).on_hover_text(tr!("menuconfig.abort_hint")).clicked();
+                    let b = ui.button(tr!("console.abort")).on_hover_text(tr!("menuconfig.abort_hint"));
+                    abort = b.on_hover_cursor(egui::CursorIcon::Default).clicked();
                 }
             });
         });

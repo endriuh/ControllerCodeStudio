@@ -437,6 +437,24 @@ pub(crate) fn cmake_base<'a>(path: &'a str, dir: &'a Path, root: &'a Path) -> (&
     .unwrap_or((path, dir))
 }
 
+/// The place of the name of the main file `from` in an argument of the project's main CMake file, when the directory is not given or comes
+/// from a variable: `main.cpp`, `${SOURCES}/main.cpp`. Only when no other file of the project can be meant.
+fn main_file_name(arg: &str, root: &Path, from: &Path) -> Option<std::ops::Range<usize>> {
+    let tail = match arg.rsplit_once('}') {
+        // Files in the build directory are generated.
+        Some((var, _)) if var.contains("BINARY_DIR") || var.contains("BUILD_DIR") => return None,
+        Some((_, tail)) => tail.strip_prefix('/')?,
+        None => arg,
+    };
+    let name = from.file_name()?.to_str()?;
+    if tail.rsplit('/').next() != Some(name) || !from.ends_with(tail) || !from.starts_with(root.join("main")) || !from.is_file() {
+        return None;
+    }
+    let mut only = true;
+    walk(root, PROJECT_SKIP, &mut |p| only &= p == from || !p.ends_with(tail));
+    only.then(|| arg.len() - name.len()..arg.len())
+}
+
 /// Like [`renamed_includes`], but for paths in CMake files: of files (`SRCS`, `EMBED_FILES`, `set(…)`) and directories (`SRC_DIRS`,
 /// `INCLUDE_DIRS`).
 pub fn renamed_sources(root: &Path, from: &Path, new: &str) -> Vec<(PathBuf, String, usize)> {
@@ -447,12 +465,20 @@ pub fn renamed_sources(root: &Path, from: &Path, new: &str) -> Vec<(PathBuf, Str
         }
         let (Ok(mut text), Some(dir)) = (std::fs::read_to_string(file), file.parent()) else { return };
         let mut edits = vec![];
+        let top = dir == root && file.file_name().is_some_and(|n| n == crate::new_item::CMAKE);
         for (range, key) in cmake_arguments(&text) {
             let (path, base) = cmake_base(text[range.clone()].trim_end_matches('/'), dir, root);
+            let target = normalized(&base.join(path));
+            if top
+                && !target.exists()
+                && let Some(name) = main_file_name(&text[range.clone()], root, from)
+            {
+                edits.push((range.start + name.start..range.start + name.end, new.to_owned()));
+                continue;
+            }
             if path.is_empty() || path.contains('$') {
                 continue;
             }
-            let target = normalized(&base.join(path));
             // A component name, e.g. in `REQUIRES`, looks like a directory, but is not one.
             let known = target.is_file() || key.ends_with("_DIRS") && target.is_dir();
             if let Some(p) = renamed_path(path, &target, from, new).filter(|_| known) {
@@ -1156,6 +1182,35 @@ mod tests {
         let v = renamed_sources(t.path(), &p("main/src"), "drv");
         assert_eq!((v.len(), v[0].2), (1, 3));
         assert_eq!(v[0].1, main.replace("src/pin.c", "drv/pin.c").replace("\"src\"", "\"drv\""));
+    }
+
+    #[test]
+    fn main_cmake_follows_renamed_main_file() {
+        let t = tempfile::tempdir().unwrap();
+        let p = |f: &str| t.path().join(f);
+        let top = "# main.cpp\nset(MAIN_FILE main.cpp)\nset(ALL \"main/main.cpp;${SOURCES}/main.cpp\" ${CMAKE_SOURCE_DIR}/main/main.cpp)\n\
+                   add(${CMAKE_BINARY_DIR}/main.cpp my_main.cpp ${X}main.cpp ${X}/other/main.cpp \"${X}/main/main.cpp\" main.cpp.obj)\nproject(main)\n";
+        std::fs::create_dir_all(p("main")).unwrap();
+        for (f, text) in [("CMakeLists.txt", top), ("main/CMakeLists.txt", "idf_component_register(SRCS \"main.cpp\")\n"), ("main/main.cpp", "")] {
+            std::fs::write(p(f), text).unwrap();
+        }
+        let changed = || {
+            let mut v = renamed_sources(t.path(), &p("main/main.cpp"), "start.cpp");
+            v.sort();
+            v
+        };
+        let want = "# main.cpp\nset(MAIN_FILE start.cpp)\nset(ALL \"main/start.cpp;${SOURCES}/start.cpp\" ${CMAKE_SOURCE_DIR}/main/start.cpp)\n\
+                    add(${CMAKE_BINARY_DIR}/main.cpp my_main.cpp ${X}main.cpp ${X}/other/main.cpp \"${X}/main/start.cpp\" main.cpp.obj)\nproject(main)\n";
+        assert_eq!(changed(), [
+            (p("CMakeLists.txt"), want.into(), 5),
+            (p("main/CMakeLists.txt"), "idf_component_register(SRCS \"start.cpp\")\n".into(), 1),
+        ]);
+        // With another file of this name only full paths are certain.
+        std::fs::create_dir_all(p("components/a")).unwrap();
+        std::fs::write(p("components/a/main.cpp"), "").unwrap();
+        assert!(changed()[0].1.contains("set(MAIN_FILE main.cpp)") && changed()[0].2 == 3, "{:?}", changed()[0]);
+        let other = renamed_sources(t.path(), &p("components/a/main.cpp"), "b.cpp");
+        assert!(other.is_empty(), "{other:?}");
     }
 
     #[test]

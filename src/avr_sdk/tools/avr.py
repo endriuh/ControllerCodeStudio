@@ -5,13 +5,16 @@ Usage, in the project folder: avr.py [options] command [command...]
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 
 BUILD = "build"
 
@@ -30,6 +33,18 @@ USB = {
     "xplainedmini": ["03eb:2145"],
     "micronucleus": ["16d0:0753"],
 }
+# Ready bootloaders from Arduino for a chip and its clock: the file, its checksum and the size of the boot section in bytes.
+# Each one knows the signature of its chip, so e.g. the one for ATmega328P does not work in ATmega328PB.
+BOOTLOADERS = {
+    ("atmega8", 16000000): ("optiboot/optiboot_atmega8.hex", "52a7775d05a9b76a00e2409747f3be13d6b97cbcde835ba69f711f7bb19acad1", 512),
+    ("atmega8a", 16000000): ("optiboot/optiboot_atmega8.hex", "52a7775d05a9b76a00e2409747f3be13d6b97cbcde835ba69f711f7bb19acad1", 512),
+    ("atmega168", 16000000): ("optiboot/optiboot_atmega168.hex", "0ddfc5712f6b070520f86cca294ed6883e8bd463f3cc806f15de5e2deca8cd65", 512),
+    ("atmega168a", 16000000): ("optiboot/optiboot_atmega168.hex", "0ddfc5712f6b070520f86cca294ed6883e8bd463f3cc806f15de5e2deca8cd65", 512),
+    ("atmega328p", 16000000): ("optiboot/optiboot_atmega328.hex", "3fe5f1e25110ba20ca8ec7b520c1146417bcf864c80ebd960edeb16efa5b9a61", 512),
+    ("atmega328p", 8000000): ("atmega/ATmegaBOOT_168_atmega328_pro_8MHz.hex", "93dc675cb8dbfe2c65a9034e81f41f4b2a85edbb8c3e9fbe4108d655af045a8b", 2048),
+    ("atmega2560", 16000000): ("stk500v2/stk500boot_v2_mega2560.hex", "081bd53f385df747b03bdafe7e154c1f72589f490be8138f3c4cc5517c93253b", 8192),
+}
+BOOTLOADER_URL = "https://raw.githubusercontent.com/arduino/ArduinoCore-avr/1.8.6/bootloaders/"
 
 
 def fail(text):
@@ -215,6 +230,28 @@ class Avrdude:
         if code:
             fail(self.hint("") if self.name == "micronucleus" else "avrdude ended with code %d" % code)
 
+    def settings(self):
+        """The fuse bits under their names in AVRDUDE; empty when they cannot be read."""
+        done = subprocess.run(self.options + ["-qq", "-T", "config"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = done.stdout.decode(errors="replace")
+        if done.returncode:
+            print(text.strip(), flush=True)
+            return {}
+        return dict(re.findall(r"^config (\w+)=(\S+)", text, re.M))
+
+    def set_boot(self, **wanted):
+        """Changes where the chip starts. These are the only fuse bits that the program writes: unlike the others they cannot lock the chip."""
+        assert set(wanted) <= {"bootrst", "bootsz"}
+        now = self.settings()
+        changes = ["%s=%s" % (k, v) for k, v in wanted.items() if now.get(k) != v]
+        if not changes:
+            return
+        self.write(*[a for c in changes for a in ("-T", "config " + c)])
+        now = self.settings()
+        # Pretended writing remembers nothing.
+        if self.name != "dryrun" and any(now.get(k) != v for k, v in wanted.items()):
+            fail("the memory was written, but the chip did not accept the fuse bits: " + ", ".join(changes))
+
 
 def last_baud(new=None):
     """The bootloader speed that worked last time in this project, or its change."""
@@ -265,8 +302,102 @@ def flash(args):
     else:
         build(args)
         file = output("app_bin")
+    chip = Avrdude(args)
     # Arduino bootloaders erase the memory page by page while writing, and do not know the command that erases it all.
-    Avrdude(args).write(*(["-D"] if args.programmer in BOOTLOADER_BAUDS else []), "-U", "flash:w:%s:a" % file)
+    chip.write(*(["-D"] if args.programmer in BOOTLOADER_BAUDS else []), "-U", "flash:w:%s:a" % file)
+    if not bootloader(args):
+        without_bootloader(chip, args)
+
+
+def without_bootloader(chip, args):
+    """A programmer has erased the bootloader, so the chip must start from the program."""
+    now = chip.settings()
+    if now.get("bootrst") != "boot_section":
+        return
+    size = re.match(r"bs_(\d+)w$", now.get("bootsz", ""))
+    # The user's own file may contain a bootloader.
+    if args.file and not (size and args.max_flash):
+        return
+    if args.file and has_bootloader(args.file, args.max_flash - 2 * int(size.group(1))):
+        print("\nThe file contains a bootloader, so the chip still starts from it.", flush=True)
+        return
+    print("\nThe program is without a bootloader, so the chip will start directly from it.", flush=True)
+    chip.set_boot(bootrst="application")
+
+
+def has_bootloader(file, start):
+    """Whether something separate from the program begins at the start of the boot section."""
+    kind = os.path.splitext(file)[1].lower()
+    if kind == ".bin":
+        with open(file, "rb") as f:
+            data = f.read()
+        return data[start:start + 2] not in (b"", b"\xff\xff") and data[start - 2:start] == b"\xff\xff"
+    with tempfile.TemporaryDirectory() as folder:
+        if kind == ".elf":
+            hex_file = os.path.join(folder, "program.hex")
+            subprocess.run(["avr-objcopy", "-O", "ihex", "-j", ".text", "-j", ".data", file, hex_file], check=True)
+            file = hex_file
+        with open(file) as f:
+            records = [bytes.fromhex(line.strip()[1:]) for line in f if line.startswith(":")]
+    used, base = set(), 0
+    for r in records:
+        if r[3] == 0:
+            at = base + (r[1] << 8 | r[2])
+            used.update(range(at, at + r[0]))
+        elif r[3] in (2, 4):
+            base = (r[4] << 8 | r[5]) << (4 if r[3] == 2 else 16)
+    return start in used and start - 1 not in used
+
+
+def bootloader_file(name, checksum):
+    """Downloads a bootloader once and keeps it in the SDK."""
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bootloaders")
+    path = os.path.join(folder, os.path.basename(name))
+    good = lambda data: hashlib.sha256(data).hexdigest() == checksum
+    try:
+        with open(path, "rb") as f:
+            if good(f.read()):
+                return path
+    except OSError:
+        pass
+    print("Downloading " + BOOTLOADER_URL + name, flush=True)
+    try:
+        with urllib.request.urlopen(BOOTLOADER_URL + name, timeout=30) as response:
+            data = response.read()
+        if not good(data):
+            fail("the downloaded bootloader has a wrong checksum")
+        os.makedirs(folder, exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        fail("cannot download the bootloader: %s" % e)
+    return path
+
+
+def bootloader_flash(args):
+    only_isp(args)
+    known = BOOTLOADERS.get((args.mcu, args.f_cpu))
+    if not known:
+        fail("there is no ready bootloader for this chip with this clock.")
+    name, checksum, size = known
+    file = bootloader_file(name, checksum)
+    chip = Avrdude(args)
+    now = chip.settings()
+    if not now:
+        fail("cannot read the fuse bits, so nothing has been written.")
+    # With another clock the bootloader would use a wrong speed of the serial port. Checked before the chip is erased.
+    source, mhz = now.get("sut_cksel", ""), args.f_cpu // 1000000
+    slow = now.get("ckdiv8") == "by_8" or re.match("extlofxtal|extrcosc", source) or "_0mhz" in source
+    internal = source.startswith("intrcosc") and not (mhz == 8 and "_8mhz" in source)
+    if slow or internal:
+        fail("the fuse bits of the chip set another clock (%s%s) than %d MHz, which this bootloader needs, so nothing has been written. "
+             "The program does not change the clock, because without a crystal the chip would stop answering."
+             % (source, ", divided by 8" if now.get("ckdiv8") == "by_8" else "", mhz))
+    chip.write("-U", "flash:w:%s:i" % file)
+    chip.set_boot(bootsz="bs_%dw" % (size // 2), bootrst="boot_section")
+    print("\nThe bootloader is ready. To flash programs with it, connect the serial port and choose the programmer %s."
+          % ("Arduino Mega (USB)" if args.mcu == "atmega2560" else "Arduino (USB)"), flush=True)
 
 
 def eeprom_flash(args):
@@ -386,6 +517,7 @@ COMMANDS = {
     "reconfigure": lambda args: configure(args, True),
     "flash": flash,
     "eeprom-flash": eeprom_flash,
+    "bootloader-flash": bootloader_flash,
     "erase-flash": erase_flash,
     "fuses": fuses,
     "reset": reset,

@@ -93,7 +93,7 @@ Building an AppImage for other Linux computers is described in [COMPILATION.md](
 
 ## Getting started
 
-1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places, and for the ATmega and ATtiny chips **AVR**.
+1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>If EIM, the installer from Espressif, is missing, the program downloads it to `~/.eim`. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places, and for the ATmega and ATtiny chips **AVR**.
 2. **New project → ESP32**, **ESP8266** or **AVR** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
 3. **Run** (F5) – builds, flashes the program and opens the monitor. <br>Ctrl+] ends the monitor.
 
@@ -136,12 +136,21 @@ choose the last item of the list, the **Chip** and the **Programmer** you have. 
 
 - **Clock** must be the frequency at which the chip really runs, otherwise delays and the serial port speed are wrong. <br>A new chip without a board runs at 1 MHz.
 - With a separate programmer the **Project** menu also has writing the EEPROM, reading the fuse bits and erasing the flash.
+- A separate programmer writes the program without a bootloader, so the program can take the whole flash. <br>If the chip had a bootloader, it is erased and the chip is set to start directly from the program.
+- **Project → Flash part → Bootloader** writes the Arduino bootloader with a separate programmer. <br>Then choose the programmer **Arduino (USB)** or **Arduino Mega (USB)** and flash programs through the serial port.
+
+| Bootloader for | Clock |
+|---|---|
+| ATmega328P | 16 MHz or 8 MHz |
+| ATmega8, ATmega8A, ATmega168, ATmega168A, ATmega2560 | 16 MHz |
+
+The bootloader comes from the Arduino project and is downloaded the first time. <br>The chip must already run with this clock: if its fuse bits set another one, nothing is written.
 - **Run** opens the monitor only when the chip can use a serial port that is connected.
 
 Differences from the ESP32:
 
 - There is no debugger, MenuConfig or partition table.
-- The program only reads the fuse bits. It does not change them, because a wrong value can lock the chip.
+- Of the fuse bits the program changes only BOOTRST and BOOTSZ, which turn the bootloader on and off. <br>It does not change the others, e.g. the clock, because a wrong value can lock the chip.
 - Arduino code has to be rewritten, because the SDK does not contain the Arduino libraries.
 - Newer chips programmed through UPDI (e.g. ATtiny1614, ATmega4809) are not supported.
 - Flashing, the monitor and the reset have been tested on an Arduino Nano. <br>Other boards and separate programmers have not been tested on real hardware yet.

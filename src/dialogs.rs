@@ -29,6 +29,8 @@ pub enum Dialog {
     Delete(PathBuf),
     ChangeTarget(String),
     EraseFlash,
+    /// Writing the Arduino bootloader to an AVR chip, which also erases its program.
+    AvrBootloader,
     FlashFile(Box<crate::flash_file::Window>),
     /// The question about enabling GDB Stub for a board without JTAG.
     GdbStub,
@@ -306,6 +308,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         }
                         Some(false) => Next::Close,
                         None => Next::Keep(Dialog::EraseFlash),
+                    }
+                }
+                Dialog::AvrBootloader => {
+                    let target = app.project.as_ref().map_or(avr::TARGET, |p| p.target.as_str());
+                    let programmer = if target == "atmega2560" { "Arduino Mega (USB)" } else { "Arduino (USB)" };
+                    let text = tr!("avr.bootloader_text", chip = idf::target_label(target), programmer);
+                    match confirm(ui, tr!("avr.bootloader_title"), &text, tr!("flash_file.flash"), crate::ui::DANGER) {
+                        Some(true) => {
+                            app.idf(TaskKind::Flash, tr!("avr.bootloader_title"), &["bootloader-flash"]);
+                            Next::Close
+                        }
+                        Some(false) => Next::Close,
+                        None => Next::Keep(Dialog::AvrBootloader),
                     }
                 }
                 Dialog::FlashFile(w) => crate::flash_file::show(app, ui, w).map_or(Next::Close, |w| Next::Keep(Dialog::FlashFile(w))),
@@ -955,7 +970,7 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
             if !i.is_finished() {
                 Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("versions.incomplete"));
             }
-            if i.is_managed() && app.eim.is_some() && row_action(ui, tr!("versions.repair")).on_hover_text(tr!("versions.repair_hint")).clicked() {
+            if i.is_managed() && app.eim_next.is_none() && row_action(ui, tr!("versions.repair")).on_hover_text(tr!("versions.repair_hint")).clicked() {
                 fix = Some(i.path.clone());
             }
             if let Some(root) = esp8266::own_root(&i.path)
@@ -999,95 +1014,87 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     let mut install = false;
     let mut retry = false;
     match &app.eim {
+        None => ui.weak(tr!("versions.eim_intro", folder = idf::eim_dir().display())),
+        Some(eim) => ui.weak(format!("EIM: {}", eim.display())),
+    };
+    match &app.releases {
         None => {
-            ui.label(tr!("versions.eim_intro"));
-            if app.eim_busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr!("versions.eim_downloading"));
-                });
-            } else if ui.add(Icon::DOWNLOAD.button(tr!("versions.eim_download"))).clicked() {
-                app.eim_busy = true;
-                let dir = app.settings.dir.clone();
-                app.job(move || Msg::Eim(idf::download_eim(&dir)));
-            }
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!("versions.list_loading"));
+            });
         }
-        Some(eim) => {
-            ui.weak(format!("EIM: {}", eim.display()));
-            match &app.releases {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tr!("versions.list_loading"));
-                    });
-                }
-                Some(Err(e)) => {
-                    error(ui, Some(e));
-                    retry = ui.button(tr!("versions.retry")).clicked();
-                }
-                Some(Ok(list)) => {
-                    let installed = |v: &str| app.installs.iter().any(|i| i.is_release(v));
-                    if m.version.is_none() {
-                        m.version = list.iter().find(|r| !r.pre_release && !r.old).map(|r| r.name.clone());
+        Some(Err(e)) => {
+            error(ui, Some(e));
+            retry = ui.button(tr!("versions.retry")).clicked();
+        }
+        Some(Ok(list)) => {
+            let installed = |v: &str| app.installs.iter().any(|i| i.is_release(v));
+            if m.version.is_none() {
+                m.version = list.iter().find(|r| !r.pre_release && !r.old).map(|r| r.name.clone());
+            }
+            ui.horizontal(|ui| {
+                ui.label(tr!("common.version"));
+                ComboBox::from_id_salt("version").selected_text(m.version.clone().unwrap_or_default()).show_ui(ui, |ui| {
+                    for r in list.iter().filter(|r| m.show_old || !r.old) {
+                        let mut label = format!("{}{}", r.name, if r.pre_release { tr!("versions.pre_release") } else { "" });
+                        if installed(&r.name) {
+                            label += tr!("versions.already_installed");
+                        }
+                        ui.selectable_value(&mut m.version, Some(r.name.clone()), label);
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(tr!("common.version"));
-                        ComboBox::from_id_salt("version").selected_text(m.version.clone().unwrap_or_default()).show_ui(ui, |ui| {
-                            for r in list.iter().filter(|r| m.show_old || !r.old) {
-                                let mut label = format!("{}{}", r.name, if r.pre_release { tr!("versions.pre_release") } else { "" });
-                                if installed(&r.name) {
-                                    label += tr!("versions.already_installed");
-                                }
-                                ui.selectable_value(&mut m.version, Some(r.name.clone()), label);
-                            }
-                        });
-                        ui.checkbox(&mut m.show_old, tr!("versions.show_old"));
-                    });
-                    let targets = list.iter().find(|r| Some(&r.name) == m.version.as_ref()).map(|r| r.supported_targets.clone()).unwrap_or_default();
-                    m.targets.retain(|t| targets.contains(t));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tr!("versions.chips"));
-                        let mut all = m.targets.is_empty();
-                        if ui.checkbox(&mut all, tr!("versions.all")).changed() {
-                            m.targets.clear();
-                        }
-                        let mut seen: Vec<&String> = vec![];
-                        for t in &targets {
-                            // The Espressif list contains repetitions.
-                            if seen.contains(&t) {
-                                continue;
-                            }
-                            seen.push(t);
-                            let mut on = m.targets.contains(t);
-                            if ui.checkbox(&mut on, idf::target_label(t)).changed() {
-                                if on {
-                                    m.targets.push(t.clone());
-                                } else {
-                                    m.targets.retain(|x| x != t);
-                                }
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let l = ui.label(tr!("common.folder"));
-                        text_field(ui, TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
-                        if ui.button(tr!("common.choose")).clicked() {
-                            app.pick(Pick::InstallRoot, Path::new(&m.root));
-                        }
-                    });
-                    if m.version.as_ref().is_some_and(|v| installed(v)) {
-                        Icon::CHECK.label(ui, ui.visuals().strong_text_color(), RichText::new(tr!("versions.is_installed")).strong()).on_hover_text(tr!("versions.is_installed_hint"));
-                    } else {
-                        let root_ok = idf::install_root_ok(Path::new(m.root.trim()));
-                        if root_ok {
-                            ui.weak(tr!("versions.size"));
+                });
+                ui.checkbox(&mut m.show_old, tr!("versions.show_old"));
+            });
+            let targets = list.iter().find(|r| Some(&r.name) == m.version.as_ref()).map(|r| r.supported_targets.clone()).unwrap_or_default();
+            m.targets.retain(|t| targets.contains(t));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("versions.chips"));
+                let mut all = m.targets.is_empty();
+                if ui.checkbox(&mut all, tr!("versions.all")).changed() {
+                    m.targets.clear();
+                }
+                let mut seen: Vec<&String> = vec![];
+                for t in &targets {
+                    // The Espressif list contains repetitions.
+                    if seen.contains(&t) {
+                        continue;
+                    }
+                    seen.push(t);
+                    let mut on = m.targets.contains(t);
+                    if ui.checkbox(&mut on, idf::target_label(t)).changed() {
+                        if on {
+                            m.targets.push(t.clone());
                         } else {
-                            Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("versions.bad_folder"));
+                            m.targets.retain(|x| x != t);
                         }
-                        let ready = m.version.is_some() && root_ok && !app.task_running();
-                        install = ui.add_enabled(ready, Icon::DOWNLOAD.button(tr!("versions.install"))).clicked();
                     }
                 }
+            });
+            ui.horizontal(|ui| {
+                let l = ui.label(tr!("common.folder"));
+                text_field(ui, TextEdit::singleline(&mut m.root).desired_width(360.0)).labelled_by(l.id);
+                if ui.button(tr!("common.choose")).clicked() {
+                    app.pick(Pick::InstallRoot, Path::new(&m.root));
+                }
+            });
+            if m.version.as_ref().is_some_and(|v| installed(v)) {
+                Icon::CHECK.label(ui, ui.visuals().strong_text_color(), RichText::new(tr!("versions.is_installed")).strong()).on_hover_text(tr!("versions.is_installed_hint"));
+            } else {
+                let root_ok = idf::install_root_ok(Path::new(m.root.trim()));
+                if root_ok {
+                    ui.weak(tr!("versions.size"));
+                } else {
+                    Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("versions.bad_folder"));
+                }
+                let ready = m.version.is_some() && root_ok && !app.task_running() && app.eim_next.is_none();
+                ui.horizontal(|ui| {
+                    install = ui.add_enabled(ready, Icon::DOWNLOAD.button(tr!("versions.install"))).clicked();
+                    if app.eim_next.is_some() {
+                        ui.spinner();
+                        ui.label(tr!("versions.eim_downloading"));
+                    }
+                });
             }
         }
     }
@@ -1105,11 +1112,12 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     }
     if let Some(p) = fix {
         app.eim_fix(&p);
-        return true;
+        return app.eim_next.is_none();
     }
     if install && let Some(v) = &m.version {
         app.eim_install(v, &m.targets, Path::new(m.root.trim()));
-        return true;
+        // During the download of EIM the window stays and shows it.
+        return app.eim_next.is_none();
     }
     false
 }
@@ -1175,7 +1183,7 @@ fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fi
             app.sdk_install(app.family(), root);
             next = Next::Close;
         }
-        if let Some(i) = inst.as_ref().filter(|i| i.is_managed() && app.eim.is_some())
+        if let Some(i) = inst.as_ref().filter(|i| i.is_managed())
             && ui.button(fix).clicked()
         {
             app.eim_fix(&i.path);

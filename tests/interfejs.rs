@@ -2616,7 +2616,47 @@ fn online_release_list_and_eim_download() {
     let eim = controller_code_studio::idf::download_eim(t.path()).unwrap();
     let out = std::process::Command::new(&eim).arg("--version").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("eim"), "{out:?}");
-    assert_eq!(controller_code_studio::idf::find_eim(t.path()), Some(eim));
+    assert_eq!(controller_code_studio::idf::find_eim(t.path(), t.path()), Some(eim));
+}
+
+/// Without EIM “Install” waits for its download, and then the installation starts by itself.
+#[cfg(unix)]
+#[test]
+fn installation_waits_for_eim() {
+    use controller_code_studio::{app::EimJob, dialogs::Dialog, idf};
+    use egui_kittest::kittest::NodeT;
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.step();
+    h.state_mut().eim = None;
+    h.state_mut().installs.clear();
+    h.state_mut().releases = Some(Ok(vec![idf::Release { name: "v6.0.2".into(), pre_release: false, old: false, supported_targets: vec!["esp32".into()] }]));
+    h.state_mut().dialog = Some(Dialog::Idf(Default::default()));
+    h.run_steps(3);
+    assert!(h.query_by_label("Install").is_some() && h.query_by_label_contains(".eim").is_some());
+    shot(&mut h, "versions-without-eim");
+
+    let job = EimJob::Install { version: "v6.0.2".into(), targets: vec![], root: t.path().join("esp") };
+    h.state_mut().eim_next = Some(job.clone());
+    h.run_steps(3);
+    assert!(h.query_by_label("Downloading EIM…").is_some() && h.get_by_label("Install").accesskit_node().is_disabled());
+    shot(&mut h, "versions-downloading-eim");
+    // After an error the window stays, so the user can try again.
+    h.state_mut().eim_downloaded(Err("offline".into()));
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some() && !h.state().task_running() && !h.get_by_label("Install").accesskit_node().is_disabled());
+
+    let eim = t.path().join("eim");
+    std::fs::write(&eim, "#!/bin/sh\necho \"$@\" > \"$0.args\"\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&eim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.state_mut().eim_next = Some(job);
+    h.state_mut().eim_downloaded(Ok(eim));
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none() && h.state().task_running() && h.state().eim_next.is_none());
+    let args = t.path().join("eim.args");
+    wait(&mut h, "EIM", 10, |_| std::fs::read_to_string(&args).is_ok_and(|a| a.contains("install") && a.contains("v6.0.2")));
+    h.state_mut().stop_task();
 }
 
 /// A full ESP-IDF installation from the “ESP-IDF versions” window: downloading EIM, interrupting, retrying and building a project.
@@ -2643,13 +2683,9 @@ fn eim_full_install() {
     assert!(idf::default_root().starts_with(&root));
     let mut h = harness(&root.join("cfg"));
     h.step();
-    // Without EIM in the system the window offers downloading it.
+    // Without EIM in the system the installation downloads it first.
     h.state_mut().eim = None;
     h.state_mut().idf_dialog();
-    h.run_steps(3);
-    h.get_by_label("Download EIM from GitHub").click();
-    wait(&mut h, "downloading EIM", 120, |h| h.state().eim.is_some());
-    assert!(h.state().eim.as_ref().unwrap().starts_with(root.join("cfg")));
     wait(&mut h, "version list", 60, |h| h.state().releases.is_some());
     h.run_steps(3);
 
@@ -2668,9 +2704,11 @@ fn eim_full_install() {
         h.run_steps(3);
         h.get_by_label("Install").click();
         h.run_steps(3);
+        wait(h, "downloading EIM", 120, |h| h.state().eim_next.is_none());
         assert!(h.state().dialog.is_none() && h.state().task_running());
     };
     install(&mut h);
+    assert_eq!(h.state().eim, Some(root.join("home/.eim/eim")));
     wait(&mut h, "downloading the tools", 900, |h| h.state().task.as_ref().unwrap().term.eim_progress().fraction > 0.35);
     shot(&mut h, "eim-installation");
     h.state_mut().stop_task();
@@ -7439,6 +7477,7 @@ fn new_avr_project(h: &mut H, parent: &Path, name: &str, kind: &str, board: &str
 
 #[test]
 fn avr_is_after_the_other_families() {
+    use egui_kittest::kittest::NodeT;
     use controller_code_studio::{dialogs::Dialog, project::Project};
     let t = tempfile::tempdir().unwrap();
     let mut h = with_fake_avr(t.path());
@@ -7536,6 +7575,17 @@ fn avr_is_after_the_other_families() {
     for shown in ["Flash part", "Diagnostics", "Erase"] {
         assert!(h.query_all_by_label_contains(shown).next().is_some(), "{shown}");
     }
+    // The bootloader is made for one clock.
+    h.get_by_label_contains("Flash part").click();
+    h.run_steps(3);
+    shot(&mut h, "avr-menu-bootloader");
+    assert!(!h.get_by_label_contains("bootloader-flash").accesskit_node().is_disabled());
+    h.state_mut().project.as_mut().unwrap().avr.as_mut().unwrap().clock = 1_000_000;
+    h.run_steps(3);
+    assert!(h.get_by_label_contains("bootloader-flash").accesskit_node().is_disabled());
+    h.state_mut().project.as_mut().unwrap().avr.as_mut().unwrap().clock = 16_000_000;
+    h.key_press(Key::Escape);
+    h.run_steps(3);
     h.key_press(Key::Escape);
     h.run_steps(3);
 
@@ -7762,6 +7812,79 @@ fn avr_runs_on_a_pretended_arduino() {
     assert!(h.state().task.as_ref().unwrap().term.exit_code() != Some(0) && text.contains("another chip"), "{text}");
     board.kill().unwrap();
     board.wait().unwrap();
+}
+
+/// A separate programmer with a pretended chip: the bootloader, the program without it, and only the allowed fuse bits.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the AVR SDK and, the first time, the internet"]
+fn avr_bootloader_with_a_pretended_programmer() {
+    use controller_code_studio::dialogs::Dialog;
+    use std::io::BufRead;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_avr(t.path(), "isp", "Empty C project", "Arduino Uno");
+    h.state_mut().project.as_mut().unwrap().avr.as_mut().unwrap().programmer = "arduino_as_isp".into();
+    let state = t.path().join("chip.json");
+    let chip = |h: &mut H, fuses: [&str; 3]| {
+        let mut p = std::process::Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/avr/fake_isp.py"))
+            .arg(&state).args(fuses).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut port = String::new();
+        std::io::BufReader::new(p.stdout.take().unwrap()).read_line(&mut port).unwrap();
+        h.state_mut().project.as_mut().unwrap().port = port.trim().into();
+        p
+    };
+    let now = || serde_json::from_str::<serde_json::Value>(&read(&state)).unwrap();
+    let text = |h: &H| h.state().task.as_ref().unwrap().term.text();
+    let fuses = |l: u8, h: u8, e: u8| serde_json::json!({"l": l, "h": h, "e": e});
+
+    // A new chip has another clock, so nothing is written.
+    let mut p = chip(&mut h, ["62", "d9", "ff"]);
+    let before = now();
+    h.state_mut().idf(TaskKind::Flash, "bootloader", &["bootloader-flash"]);
+    wait(&mut h, "a wrong clock", 60, |h| !h.state().task_running());
+    assert!(h.state().task.as_ref().unwrap().term.exit_code() != Some(0) && text(&h).contains("another clock"), "{}", text(&h));
+    assert_eq!(now(), before);
+    p.kill().unwrap();
+    p.wait().unwrap();
+
+    // With a crystal the window asks first, and then only the two settings in the high fuse change.
+    let mut p = chip(&mut h, ["ff", "d9", "fd"]);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Project").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Flash part").click();
+    h.run_steps(3);
+    h.get_by_label_contains("bootloader-flash").click();
+    h.run_steps(3);
+    assert!(matches!(h.state().dialog, Some(Dialog::AvrBootloader)));
+    shot(&mut h, "avr-bootloader");
+    h.query_all_by_label("Flash").last().unwrap().click();
+    h.run_steps(3);
+    finish_task(&mut h, "the bootloader");
+    assert!(text(&h).contains("The bootloader is ready"), "{}", text(&h));
+    let s = now();
+    assert_eq!((&s["fuses"], s["first"].as_u64(), s["last"].as_u64()), (&fuses(0xff, 0xde, 0xfd), Some(0x7e00), Some(0x7f80)));
+    assert!(s["changed"].as_array().unwrap().iter().all(|f| f == "h"), "{s}");
+
+    // A ready file with a bootloader keeps it.
+    let sdk = h.state().env.clone().unwrap().idf;
+    let boot = sdk.join("bootloaders/optiboot_atmega328.hex");
+    assert!(h.state_mut().flash_avr_file(&boot, false));
+    finish_task(&mut h, "a file with a bootloader");
+    assert_eq!(now()["fuses"], fuses(0xff, 0xde, 0xfd));
+
+    // The program alone erases the bootloader, and the chip starts from the program.
+    h.state_mut().flash();
+    finish_task(&mut h, "the program");
+    let s = now();
+    assert_eq!((&s["fuses"], s["first"].as_u64()), (&fuses(0xff, 0xdf, 0xfd), Some(0)));
+    assert!(s["last"].as_u64().unwrap() < 0x7e00 && s["changed"].as_array().unwrap().iter().all(|f| f == "h"), "{s}");
+    // The second time there is nothing to change.
+    let writes = s["changed"].clone();
+    h.state_mut().flash();
+    finish_task(&mut h, "the program again");
+    assert_eq!(now()["changed"], writes);
+    p.kill().unwrap();
+    p.wait().unwrap();
 }
 
 /// A real Arduino Nano or Uno: flashing, the monitor in both directions, the reset and the protection against a wrong chip.

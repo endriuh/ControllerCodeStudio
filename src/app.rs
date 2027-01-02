@@ -91,6 +91,14 @@ impl Task {
     }
 }
 
+/// Work for EIM that waits until it is downloaded.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EimJob {
+    Install { version: String, targets: Vec<String>, root: PathBuf },
+    /// The repair of the installation from this folder.
+    Fix(PathBuf),
+}
+
 /// Results of the helper threads.
 pub enum Msg {
     /// Result of checking the association of `.ccsproj` files.
@@ -424,7 +432,8 @@ pub struct App {
     history: Vec<(PathBuf, usize)>,
     pub releases: Option<Result<Vec<idf::Release>, String>>,
     pub eim: Option<PathBuf>,
-    pub eim_busy: bool,
+    /// What to do after EIM is downloaded; present only during the download.
+    pub eim_next: Option<EimJob>,
     pub examples: HashMap<PathBuf, Vec<PathBuf>>,
     db_mtime: Option<SystemTime>,
     /// The modification time of `sdkconfig.h` for which clangd knows the `CONFIG_…` options.
@@ -454,7 +463,7 @@ impl App {
         crate::ui::apply_theme(ctx, settings.dark);
         let mut app = Self {
             ctx: ctx.clone(),
-            eim: idf::find_eim(settings_dir),
+            eim: idf::find_eim(&idf::eim_dir(), settings_dir),
             show_bottom: settings.show_bottom,
             show_tree: settings.show_tree,
             panel_tabs: settings.panel_tabs,
@@ -529,7 +538,7 @@ impl App {
             tree_cache: HashMap::new(),
             history: vec![],
             releases: None,
-            eim_busy: false,
+            eim_next: None,
             examples: HashMap::new(),
             db_mtime: None,
             config_mtime: None,
@@ -1472,7 +1481,9 @@ impl App {
     }
 
     pub fn eim_install(&mut self, version: &str, targets: &[String], root: &Path) {
-        let Some(eim) = self.eim.clone() else { return };
+        let Some(eim) = self.eim.clone() else {
+            return self.get_eim(EimJob::Install { version: version.into(), targets: targets.into(), root: root.into() });
+        };
         let argv = idf::eim_install(&eim, version, targets, root, self.settings.eim_do_not_track);
         self.start_task(TaskKind::Eim, &tr!("task.install_idf", version), argv, root_cwd());
         // These two are always searched.
@@ -1502,12 +1513,34 @@ impl App {
     }
 
     pub fn eim_fix(&mut self, idf_path: &Path) {
-        let Some(eim) = self.eim.clone() else {
-            self.toast(tr!("idf.eim_missing"), true);
-            return;
-        };
+        let Some(eim) = self.eim.clone() else { return self.get_eim(EimJob::Fix(idf_path.into())) };
         let argv = idf::eim_fix(&eim, idf_path, self.settings.eim_do_not_track);
         self.start_task(TaskKind::Eim, tr!("task.repair_idf"), argv, root_cwd());
+    }
+
+    /// Downloads EIM and then does `next`.
+    fn get_eim(&mut self, next: EimJob) {
+        self.toast(tr!("versions.eim_downloading"), false);
+        if self.eim_next.replace(next).is_none() {
+            self.job(|| Msg::Eim(idf::download_eim(&idf::eim_dir())));
+        }
+    }
+
+    pub fn eim_downloaded(&mut self, r: Result<PathBuf, String>) {
+        let next = self.eim_next.take();
+        match r {
+            Ok(p) => self.eim = Some(p),
+            Err(e) => return self.toast(e, true),
+        }
+        // The window waited for the download. Settings stay open, because they may have unsaved changes.
+        if matches!(&self.dialog, Some(Dialog::Idf(m)) if m.family == Family::Esp32) {
+            self.dialog = None;
+        }
+        match next {
+            Some(EimJob::Install { version, targets, root }) => self.eim_install(&version, &targets, &root),
+            Some(EimJob::Fix(idf)) => self.eim_fix(&idf),
+            None => {}
+        }
     }
 
     /// Measures the program when the task may have built it: after the task ends or right after the monitor starts.
@@ -1546,7 +1579,7 @@ impl App {
         if kind == TaskKind::Eim {
             t.offline = code != 0 && idf::download_failed(&t.term.text());
             self.rescan();
-            self.eim = idf::find_eim(&self.settings.dir);
+            self.eim = idf::find_eim(&idf::eim_dir(), &self.settings.dir);
             // The cause of the error is in the console, so we expand it if it was collapsed.
             if code != 0 {
                 self.tab = Tab::Build;
@@ -3100,16 +3133,7 @@ impl App {
             }
             Msg::Registers(..) => {}
             Msg::Releases(r) => self.releases = Some(r),
-            Msg::Eim(r) => {
-                self.eim_busy = false;
-                match r {
-                    Ok(p) => {
-                        self.toast(tr!("idf.eim_downloaded"), false);
-                        self.eim = Some(p);
-                    }
-                    Err(e) => self.toast(e, true),
-                }
-            }
+            Msg::Eim(r) => self.eim_downloaded(r),
             Msg::Examples(idf, list) => {
                 self.examples.insert(idf, list);
             }

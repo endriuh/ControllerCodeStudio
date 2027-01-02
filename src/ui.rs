@@ -743,7 +743,12 @@ impl App {
                     }
                 }
                 // A bootloader cannot do everything that a separate programmer can.
-                let possible = |command: &str| avr.as_ref().is_none_or(|o| !avr::needs_programmer(command) || !o.programmer().bootloader);
+                let clocks = self.project.as_ref().map(|p| avr::bootloader_clocks(&p.target)).unwrap_or_default();
+                let possible = |command: &str| {
+                    avr.as_ref().is_none_or(|o| {
+                        (!avr::needs_programmer(command) || !o.programmer().bootloader) && (command != "bootloader-flash" || !clocks.is_empty())
+                    })
+                };
                 ui.separator();
                 // Without irreversible commands (writing eFuse, keys) and those that require parameters.
                 for (group, kind, commands) in [
@@ -783,11 +788,22 @@ impl App {
                     }
                     ui.menu_button(group, |ui| {
                         for (name, command, shown, hint) in commands {
-                            let mut r = ui.add(Button::new(*name).shortcut_text(shown));
-                            if !hint.is_empty() {
+                            // A ready bootloader works only with the clock it was made for.
+                            let burn = avr.as_ref().filter(|_| *command == "bootloader-flash");
+                            let fits = burn.is_none_or(|o| clocks.contains(&o.clock));
+                            let mut r = ui.add_enabled(fits, Button::new(*name).shortcut_text(shown));
+                            if !fits {
+                                let list: Vec<_> = clocks.iter().map(|c| avr::clock_label(*c)).collect();
+                                r = r.on_disabled_hover_text(tr!("avr.bootloader_clock", clocks = list.join(", ")));
+                            } else if burn.is_some() {
+                                r = r.on_hover_text(tr!("avr.bootloader_hint"));
+                            } else if !hint.is_empty() {
                                 r = r.on_hover_text(*hint);
                             }
-                            if r.clicked() {
+                            if r.clicked() && burn.is_some() {
+                                self.dialog = Some(Dialog::AvrBootloader);
+                                ui.close();
+                            } else if r.clicked() {
                                 self.idf(kind, &format!("{group}: {name}"), &[command]);
                                 ui.close();
                             }

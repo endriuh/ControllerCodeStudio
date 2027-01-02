@@ -534,10 +534,16 @@ pub fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
         .collect())
 }
 
-/// Searches for `eim`: the copy downloaded by the program, the EIM entry, `PATH`.
-pub fn find_eim(data_dir: &Path) -> Option<PathBuf> {
-    let own = data_dir.join("eim").join(format!("eim{EXE}"));
-    if own.is_file() {
+/// The folder for EIM downloaded by the program.
+pub fn eim_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".eim")
+}
+
+/// Searches for `eim`: the copy downloaded by the program to `dir`, the EIM entry, `PATH`.
+/// Older versions of the program kept their copy in the settings folder.
+pub fn find_eim(dir: &Path, settings_dir: &Path) -> Option<PathBuf> {
+    let name = format!("eim{EXE}");
+    if let Some(own) = [dir.join(&name), settings_dir.join("eim").join(&name)].into_iter().find(|p| p.is_file()) {
         return Some(own);
     }
     read_eim_json(&default_root())
@@ -558,8 +564,8 @@ fn eim_asset() -> Result<&'static str, String> {
     })
 }
 
-/// Downloads EIM from the official Espressif releases on GitHub.
-pub fn download_eim(data_dir: &Path) -> Result<PathBuf, String> {
+/// Downloads EIM from the official Espressif releases on GitHub to the folder `dir`.
+pub fn download_eim(dir: &Path) -> Result<PathBuf, String> {
     let asset = eim_asset()?;
     let url = format!("https://github.com/espressif/idf-im-ui/releases/latest/download/{asset}");
     let mut resp = http().get(&url).call().map_err(|e| http_error(tr!("idf.eim_download_failed"), &e))?;
@@ -579,18 +585,22 @@ pub fn download_eim(data_dir: &Path) -> Result<PathBuf, String> {
     } else {
         bytes
     };
-    let dir = data_dir.join("eim");
     let path = dir.join(format!("eim{EXE}"));
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&path, exe))
-        .map_err(|e| tr!("idf.eim_save_failed", error = e))?;
+    save_program(&path, &exe).map_err(|e| tr!("idf.eim_save_failed", error = e))?;
+    Ok(path)
+}
+
+/// Writes under another name first, so that an interrupted write does not leave a broken program.
+fn save_program(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+    let part = path.with_extension("part");
+    std::fs::write(&part, content)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
     }
-    Ok(path)
+    std::fs::rename(&part, path)
 }
 
 /// Whether EIM will install properly in this directory. It writes a path with a space to the activation script incorrectly, so the
@@ -762,6 +772,19 @@ mod tests {
         assert_eq!(install_root_in(root), own);
         add(&root.join("v6.0/esp-idf"), "");
         assert_eq!(install_root_in(root), root);
+    }
+
+    #[test]
+    fn downloaded_eim_goes_before_the_old_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, settings) = (d.path().join(".eim"), d.path().join("cfg"));
+        let name = format!("eim{EXE}");
+        let old = settings.join("eim").join(&name);
+        save_program(&old, b"old").unwrap();
+        assert_eq!(find_eim(&dir, &settings), Some(old));
+        save_program(&dir.join(&name), b"new").unwrap();
+        assert_eq!(find_eim(&dir, &settings), Some(dir.join(&name)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
     }
 
     #[test]

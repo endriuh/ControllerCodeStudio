@@ -170,8 +170,10 @@ pub const PROGRAMMERS: [Programmer; 12] = [
 
 impl Programmer {
     /// The space taken by the bootloader in the chip; zero when it does not work with this chip.
-    fn bootloader_size(&self, chip: &Chip) -> u32 {
+    fn bootloader_size(&self, chip: &Chip, clock: u32) -> u32 {
         match (self.id, chip.target) {
+            // Boards with this clock have an older and larger bootloader.
+            ("arduino", "atmega328p") if clock == 8_000_000 => 2048,
             ("arduino", "atmega8" | "atmega8a") => 1024,
             ("arduino", t) if t.starts_with("atmega168") || t.starts_with("atmega328") => 512,
             ("wiring", "atmega2560") => 8192,
@@ -182,8 +184,24 @@ impl Programmer {
 
     /// Whether the chip can be programmed this way.
     pub fn suits(&self, chip: &Chip) -> bool {
-        !self.bootloader || self.bootloader_size(chip) > 0
+        !self.bootloader || self.bootloader_size(chip, 0) > 0
     }
+}
+
+/// Chips and clocks with a ready bootloader, the same as `BOOTLOADERS` in `avr.py`.
+const BOOTLOADERS: [(&str, u32); 7] = [
+    ("atmega8", 16_000_000),
+    ("atmega8a", 16_000_000),
+    ("atmega168", 16_000_000),
+    ("atmega168a", 16_000_000),
+    ("atmega328p", 16_000_000),
+    ("atmega328p", 8_000_000),
+    ("atmega2560", 16_000_000),
+];
+
+/// The clocks for which there is a bootloader for this chip; empty when there is none.
+pub fn bootloader_clocks(target: &str) -> Vec<u32> {
+    BOOTLOADERS.iter().filter(|(t, _)| *t == target).map(|(_, clock)| *clock).collect()
 }
 
 #[derive(Debug, PartialEq)]
@@ -280,7 +298,7 @@ impl Options {
 
     /// The space for the program.
     pub fn flash(&self, chip: &Chip) -> u32 {
-        chip.flash - self.programmer().bootloader_size(chip)
+        chip.flash - self.programmer().bootloader_size(chip, self.clock)
     }
 }
 
@@ -372,14 +390,16 @@ pub fn env(inst: &Installation) -> Result<Env, String> {
 
 /// The name of a command in `avr.py`; `None` for commands that only ESP chips have.
 pub fn command(name: &str) -> Option<&str> {
-    const COMMANDS: [&str; 12] =
-        ["build", "flash", "monitor", "reconfigure", "clean", "fullclean", "size", "size-files", "eeprom-flash", "erase-flash", "fuses", "reset"];
+    const COMMANDS: [&str; 13] = [
+        "build", "flash", "monitor", "reconfigure", "clean", "fullclean", "size", "size-files", "eeprom-flash", "bootloader-flash", "erase-flash",
+        "fuses", "reset",
+    ];
     COMMANDS.contains(&name).then_some(name)
 }
 
 /// Commands that need a separate programmer: a bootloader cannot do that.
 pub fn needs_programmer(command: &str) -> bool {
-    matches!(command, "eeprom-flash" | "erase-flash" | "fuses" | "reset")
+    matches!(command, "eeprom-flash" | "bootloader-flash" | "erase-flash" | "fuses" | "reset")
 }
 
 /// Whether the command uses the serial port with this programmer.
@@ -519,6 +539,21 @@ mod tests {
         assert_eq!(uart, ["attiny2313", "attiny2313a", "attiny4313", "attiny1634"]);
         assert_eq!(chip_in("ATmega328P-PU").unwrap().target, "atmega328p");
         assert_eq!([1_000_000, 16_500_000].map(clock_label), ["1 MHz", "16.5 MHz"]);
+    }
+
+    #[test]
+    fn bootloaders_match_the_script() {
+        for (target, clock) in BOOTLOADERS {
+            let size = FILES[0].1.lines().find(|l| l.contains(&format!("(\"{target}\", {clock}): (\"")));
+            let size: u32 = size.and_then(|l| l.trim_end_matches("),").rsplit(' ').next()).unwrap().parse().unwrap();
+            let chip = find_chip(target).unwrap();
+            let id = if target == "atmega2560" { "wiring" } else { "arduino" };
+            // A program for the bootloader must never reach into it.
+            assert!(Options { programmer: id.into(), clock }.flash(chip) <= chip.flash - size, "{target}");
+        }
+        assert_eq!(FILES[0].1.matches("000000): (\"").count(), BOOTLOADERS.len());
+        assert_eq!(bootloader_clocks("atmega328p"), [16_000_000, 8_000_000]);
+        assert!(bootloader_clocks("atmega328pb").is_empty() && bootloader_clocks("attiny85").is_empty());
     }
 
     #[test]

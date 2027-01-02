@@ -7402,7 +7402,7 @@ fn avr_is_after_the_other_families() {
         m.root = t.path().join("free").display().to_string();
     }
     h.run_steps(3);
-    assert!(h.query_by_label("GCC 7.3.0").is_some() && h.query_by_label("Install").is_some());
+    assert!(h.query_all_by_label("GCC 7.3.0").next().is_some() && h.query_by_label("Install").is_some());
     shot(&mut h, "avr-versions");
     h.state_mut().dialog = None;
 
@@ -7487,7 +7487,7 @@ fn avr_is_after_the_other_families() {
     h.run_steps(4);
     h.query_all_by_label("AVR").last().expect("the page on the list").click();
     h.run_steps(3);
-    assert!(h.query_by_label("GCC 7.3.0").is_some());
+    assert!(h.query_all_by_label("GCC 7.3.0").next().is_some());
     shot(&mut h, "avr-settings");
 }
 
@@ -7497,9 +7497,11 @@ fn avr_root() -> PathBuf {
 }
 
 fn with_avr(t: &Path, name: &str, kind: &str, board: &str) -> H {
+    // The program finds the default folder by itself.
+    let roots: Vec<_> = std::env::var_os("CCS_AVR").map(PathBuf::from).into_iter().collect();
     let cfg = t.join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
-    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [avr_root()]}).to_string()).unwrap();
+    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": roots}).to_string()).unwrap();
     let mut h = harness(&cfg);
     wait(&mut h, "installations", 20, |h| h.state().default_installation(Family::Avr).is_some());
     new_avr_project(&mut h, t, name, kind, board);

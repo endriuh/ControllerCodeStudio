@@ -220,7 +220,7 @@ pub fn scan_root(root: &Path) -> Vec<Installation> {
 pub fn discover(roots: &[PathBuf]) -> Vec<Installation> {
     let mut out: Vec<Installation> = vec![];
     let env_idf = std::env::var_os("IDF_PATH").map(PathBuf::from);
-    for root in std::iter::once(&default_root()).chain(roots).chain(env_idf.iter()) {
+    for root in [&default_root(), &avr::default_root()].into_iter().chain(roots).chain(env_idf.iter()) {
         for i in scan_root(root) {
             if !out.iter().any(|o| o.path == i.path) {
                 out.push(i);

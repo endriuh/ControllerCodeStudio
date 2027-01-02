@@ -886,7 +886,8 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     ui.add_space(4.0);
     let locate = if m.family == Family::Esp32 { tr!("versions.locate") } else { tr!("esp8266.locate") };
     if ui.add(Icon::OPEN.button(locate)).clicked() {
-        app.pick(Pick::EspressifRoot, &idf::default_root());
+        let start = if m.family == Family::Avr { avr::default_root() } else { idf::default_root() };
+        app.pick(Pick::EspressifRoot, &start);
     }
     ui.separator();
     if m.family != Family::Esp32 {

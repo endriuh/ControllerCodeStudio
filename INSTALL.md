@@ -247,7 +247,7 @@ The next steps are described in [README.md](README.md#getting-started).
 ### AVR (ATmega, ATtiny, Arduino)
 
 Open **Tools → AVR** and click **Install**. <br>The program downloads the avr-gcc compiler, AVRDUDE, the Python packages and clangd, about 400 MB in total,
-to the `avr` directory inside the default location. <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
+to the `avr` directory in the home directory (`C:\avr` on Windows). <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
 
 - On Linux the installation requires `python3` with the `venv` module (see [Required programs](#1-required-programs)).
 - Arduino boards and programmers on a serial port need [access to the serial port](#3-access-to-the-serial-port).

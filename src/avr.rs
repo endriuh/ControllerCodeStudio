@@ -296,8 +296,9 @@ impl Options {
 
 // ---------------------------------------------------------------- installation
 
+/// Not in the “espressif” directory, because these chips do not come from Espressif.
 pub fn default_root() -> PathBuf {
-    idf::default_root().join("avr")
+    if cfg!(windows) { PathBuf::from("C:\\avr") } else { dirs::home_dir().unwrap_or_default().join("avr") }
 }
 
 pub fn is_sdk(dir: &Path) -> bool {

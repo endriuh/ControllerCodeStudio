@@ -447,6 +447,12 @@ pub struct App {
     pub allow_close: bool,
     /// Until when to retry enlarging the window after opening a project.
     pub maximize_until: Option<Instant>,
+    /// Whether the window is set for a project (`true`) or for the start screen; `None` before the first frame.
+    pub(crate) window_for: Option<bool>,
+    /// The smallest window in which the buttons of the start screen fit in one row.
+    pub(crate) min_window: egui::Vec2,
+    /// When the start screen was last taken back from being maximized.
+    pub(crate) restored: Option<Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -550,6 +556,9 @@ impl App {
             project_dirty: false,
             allow_close: false,
             maximize_until: None,
+            window_for: None,
+            min_window: crate::ui::MIN_WINDOW_SIZE.into(),
+            restored: None,
             tx,
             rx,
         };

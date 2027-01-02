@@ -38,6 +38,19 @@ impl Change {
         self.index != 'A' && self.work != 'A' && !self.untracked()
     }
 
+    /// Whether the file appeared after the last commit, so returning to that commit means deleting it.
+    pub fn is_new(&self) -> bool {
+        !self.conflict() && !self.in_head()
+    }
+
+    /// Whether [`rollback`] may delete this new file.
+    pub fn removable(&self) -> bool {
+        let name = self.path.rsplit('/').next().unwrap_or_default();
+        // A path with `/` at the end is another repository. The project file and the configuration are made by the program itself,
+        // and losing them would change more than what the user has just added.
+        self.is_new() && !name.is_empty() && name != "sdkconfig" && !name.ends_with(".ccsproj")
+    }
+
     /// One letter of the state; the interface shows it as a color (`git_ui::change_color`).
     pub fn letter(&self) -> char {
         match (self.index, self.work) {
@@ -599,21 +612,63 @@ pub fn resume(root: &Path, operation: &str) -> Result<(), String> {
     run(root, &[operation, "--continue"]).map(drop)
 }
 
-/// Restores the files under `path` from the last commit. New files stay on disk, only outside Git.
-pub fn rollback(root: &Path, path: &Path) -> Result<(), String> {
-    let files: Vec<_> = changes(root)?.into_iter().filter(|c| reverts(root, path, c)).collect();
+/// Restores the files under `path` from the last commit and deletes the new ones listed in `delete`. Other new files stay on disk, only
+/// outside Git. Every file is given to `keep` before its content is lost.
+pub fn rollback(root: &Path, path: &Path, delete: &BTreeSet<String>, keep: impl Fn(&Path)) -> Result<(), String> {
+    let deleted = |c: &Change| c.removable() && delete.contains(&c.path);
+    let files: Vec<_> = changes(root)?.into_iter().filter(|c| covers(root, path, c) && (!c.untracked() || deleted(c))).collect();
     if files.is_empty() {
         return Err(tr!("git.no_changes").into());
     }
-    let (old, new): (Vec<_>, Vec<_>) = files.into_iter().partition(Change::in_head);
-    let names = |list: &[Change]| list.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
-    run_for(root, &["reset", "-q"], &names(&[old.clone(), new].concat()))?;
-    if old.is_empty() { Ok(()) } else { run_for(root, &["checkout", "-q"], &names(&old)).map(drop) }
+    for c in files.iter().filter(|c| c.in_head() || deleted(c)) {
+        keep(&root.join(&c.path));
+    }
+    let names = |ok: &dyn Fn(&Change) -> bool| files.iter().filter(|c| ok(c)).map(|c| c.path.clone()).collect::<Vec<_>>();
+    let tracked = names(&|c| !c.untracked());
+    if !tracked.is_empty() {
+        run_for(root, &["reset", "-q"], &tracked)?;
+    }
+    let old = names(&Change::in_head);
+    if !old.is_empty() {
+        run_for(root, &["checkout", "-q"], &old)?;
+    }
+    for c in files.iter().filter(|c| deleted(c)) {
+        let file = root.join(&c.path);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", file.display())),
+            _ => {}
+        }
+        // Git does not know empty folders, so they would stay after e.g. a new component.
+        for dir in file.ancestors().skip(1).take_while(|d| *d != root && d.starts_with(root)) {
+            if dir.exists() && !remove_empty(dir) {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Whether [`rollback`] for `path` covers this change.
-pub fn reverts(root: &Path, path: &Path, c: &Change) -> bool {
-    !c.untracked() && root.join(&c.path).starts_with(path)
+/// Deletes a folder that has no files, also in its subfolders.
+fn remove_empty(dir: &Path) -> bool {
+    fn folders(dir: &Path) -> Option<Vec<PathBuf>> {
+        let mut list = vec![];
+        for e in std::fs::read_dir(dir).ok()? {
+            let e = e.ok()?;
+            if !e.file_type().ok()?.is_dir() {
+                return None;
+            }
+            list.extend(folders(&e.path())?);
+        }
+        list.push(dir.to_owned());
+        Some(list)
+    }
+    // The subfolders are before the folder they lie in.
+    folders(dir).is_some_and(|list| list.iter().all(|d| std::fs::remove_dir(d).is_ok()))
+}
+
+/// Whether the change concerns `path` or a file in it.
+pub fn covers(root: &Path, path: &Path, c: &Change) -> bool {
+    root.join(&c.path).starts_with(path)
 }
 
 pub fn add(root: &Path, path: &Path) -> Result<(), String> {
@@ -980,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_keeps_new_files() {
+    fn rollback_deletes_only_indicated_new_files() {
         let (_t, root) = repo();
         write(&root, "a", "1\n");
         write(&root, "b", "1\n");
@@ -991,11 +1046,30 @@ mod tests {
         write(&root, "outside", "1\n");
         add(&root, &root.join("fresh")).unwrap();
         assert_eq!(revision(&root, &root.join("a")).unwrap(), "1\n");
-        rollback(&root, &root).unwrap();
+        rollback(&root, &root, &set(&[]), |_| ()).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "1\n");
         assert!(root.join("b").exists());
         assert_eq!(state_of(&root), [("fresh".to_owned(), '?'), ("outside".into(), '?')]);
-        assert!(rollback(&root, &root).is_err());
+        assert!(rollback(&root, &root, &set(&[]), |_| ()).is_err());
+
+        // A new component: its folder disappears together with the files, also with an empty subfolder.
+        for f in ["components/led/led.c", "components/led/include/led.h", "x.ccsproj", "sdkconfig"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            write(&root, f, "1\n");
+        }
+        std::fs::create_dir_all(root.join("components/led/empty")).unwrap();
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        init(&root.join("nested")).unwrap();
+        add(&root, &root.join("components/led/led.c")).unwrap();
+        let all: BTreeSet<String> = changes(&root).unwrap().into_iter().map(|c| c.path).collect();
+        let kept = std::cell::RefCell::new(vec![]);
+        rollback(&root, &root.join("components"), &all, |f| kept.borrow_mut().push(relative(&root, f))).unwrap();
+        assert!(!root.join("components").exists() && root.join("fresh").exists());
+        assert_eq!(kept.borrow().len(), 2);
+        rollback(&root, &root, &all, |_| ()).unwrap();
+        assert!(!root.join("fresh").exists() && !root.join("outside").exists());
+        assert!(root.join("nested/.git").exists() && root.join("x.ccsproj").exists() && root.join("sdkconfig").exists());
+        assert!(rollback(&root, &root, &all, |_| ()).is_err());
     }
 
     #[test]
@@ -1047,7 +1121,7 @@ mod tests {
         stash(&root, "stashed", false).unwrap();
         assert!(info(&root).unwrap().stashes[0].contains("stashed"));
         unstash(&root, "pop", 0).unwrap();
-        rollback(&root, &root.join("a")).unwrap();
+        rollback(&root, &root.join("a"), &set(&[]), |_| ()).unwrap();
         apply_patch(&root, &patch).unwrap();
         commit(&root, "2", &set(&["a"]), &Default::default()).unwrap();
         new_tag(&root, "v1", "note", "HEAD~1").unwrap();

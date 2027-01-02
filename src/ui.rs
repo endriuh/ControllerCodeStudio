@@ -169,6 +169,57 @@ pub fn place_window(mut window: egui::ViewportBuilder) -> egui::ViewportBuilder 
 }
 
 impl App {
+    /// The start screen has a window of the initial size that cannot be maximized, a project has a maximized one.
+    fn arrange_window(&mut self, ctx: &egui::Context, x11: bool) {
+        use egui::ViewportCommand as C;
+        // While a project is being renamed it is closed only for a moment.
+        let renaming = matches!(&self.dialog, Some(Dialog::RenameProject(w)) if w.busy);
+        let project = self.project.is_some() || renaming;
+        let send = |c| ctx.send_viewport_cmd(c);
+        if self.window_for != Some(project) {
+            let before = self.window_for.replace(project);
+            if project {
+                if before.is_some() {
+                    send(C::EnableButtons { close: true, minimized: true, maximize: true });
+                    if x11 {
+                        send(C::Resizable(true));
+                    }
+                }
+            } else {
+                self.maximize_until = None;
+                // First, because the system may ignore it in a window that cannot be maximized.
+                if before.is_some() {
+                    send(C::Maximized(false));
+                }
+                send(C::EnableButtons { close: true, minimized: true, maximize: false });
+                // On X11 winit ignores the command above and takes the button away only together with changing the size. The limits
+                // sent below give the size back, and the button stays off.
+                if x11 {
+                    send(C::Resizable(false));
+                }
+                if before.is_some() {
+                    send(C::InnerSize(WINDOW_SIZE.into()));
+                }
+                if x11 {
+                    send(C::MinInnerSize(self.min_window));
+                    send(C::MaxInnerSize(egui::Vec2::INFINITY));
+                }
+            }
+        }
+        if project {
+            return self.maximize_window(ctx);
+        }
+        // Some systems (e.g. Wayland) have no way to turn maximizing off. Not in every frame, because a tiling system may refuse.
+        const AGAIN: std::time::Duration = std::time::Duration::from_millis(300);
+        if ctx.input(|i| i.viewport().maximized) == Some(true) {
+            if self.restored.is_none_or(|t| t.elapsed() >= AGAIN) {
+                self.restored = Some(std::time::Instant::now());
+                send(C::Maximized(false));
+            }
+            ctx.request_repaint_after(AGAIN);
+        }
+    }
+
     /// Enlarges the window after a project is opened. The system ignores the request until the window is visible (a project given at
     /// start), so we repeat it until it works.
     fn maximize_window(&mut self, ctx: &egui::Context) {
@@ -183,8 +234,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.maximize_window(ctx);
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle as Raw};
+        self.arrange_window(ctx, frame.window_handle().is_ok_and(|h| matches!(h.as_raw(), Raw::Xlib(_) | Raw::Xcb(_))));
         self.tick();
         self.update_fonts();
     }
@@ -427,6 +479,7 @@ impl App {
                         ui.data_mut(|d| d.insert_temp(row_id, width));
                         // In another language the texts may be longer.
                         let min = vec2((width + 2.0 * MIN_SIDE).ceil().max(MIN_WINDOW_SIZE[0]), MIN_WINDOW_SIZE[1]);
+                        self.min_window = min;
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
                         ui.ctx().request_discard("button width");
                     }

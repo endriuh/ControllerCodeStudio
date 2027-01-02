@@ -14,7 +14,7 @@ use crate::text_menu::text_field;
 use crate::ui::{ACCENT, DANGER};
 use egui::containers::menu::SubMenuButton;
 use egui::{Align, Atom, Button, Color32, ComboBox, Grid, Layout, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -206,6 +206,8 @@ pub enum Then {
     Keep,
     /// After a commit; `true` goes on to the “Push” window.
     Committed(PathBuf, bool),
+    /// After deleting these files.
+    Removed(Vec<PathBuf>),
 }
 
 /// The content of the “Git” tab.
@@ -327,7 +329,8 @@ pub enum Kind {
     Reset { mode: &'static str, to: String },
     Stash { message: String, untracked: bool },
     Unstash { selected: usize },
-    Rollback,
+    /// `new`: whether to delete the new files too.
+    Rollback { new: bool },
     /// Comparison of a file with a commit or a branch.
     Compare { with: String, branch: bool },
     Remotes { name: String, url: String },
@@ -351,7 +354,7 @@ impl Kind {
             Self::Reset { .. } => Act::Reset,
             Self::Stash { .. } => Act::Stash,
             Self::Unstash { .. } => Act::Unstash,
-            Self::Rollback => Act::Rollback,
+            Self::Rollback { .. } => Act::Rollback,
             Self::Compare { branch: true, .. } => Act::CompareBranch,
             Self::Compare { .. } => Act::CompareRevision,
             Self::Remotes { .. } => Act::Remotes,
@@ -465,7 +468,7 @@ impl App {
             Act::Reset => Kind::Reset { mode: "mixed", to: head() },
             Act::Stash => Kind::Stash { message: String::new(), untracked: false },
             Act::Unstash => Kind::Unstash { selected: 0 },
-            Act::Rollback => Kind::Rollback,
+            Act::Rollback => Kind::Rollback { new: true },
             Act::CompareRevision => Kind::Compare { with: head(), branch: false },
             Act::CompareBranch => Kind::Compare { with: String::new(), branch: true },
             Act::Remotes => Kind::Remotes { name: "origin".into(), url: String::new() },
@@ -761,6 +764,17 @@ impl App {
                                 }
                             }
                             Then::Close if open => self.dialog = None,
+                            Then::Removed(files) => {
+                                if open {
+                                    self.dialog = None;
+                                }
+                                for f in files.iter().filter(|f| !f.exists()) {
+                                    while let Some(i) = self.docs.iter().position(|d| d.path == *f) {
+                                        self.forget_doc(i);
+                                    }
+                                    self.remove_from_cmake(f);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1435,24 +1449,37 @@ fn body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus:
             });
             None
         }
-        Kind::Rollback => {
-            let files: Vec<_> = i.changes.iter().filter(|c| git::reverts(&root, &w.path, c)).collect();
-            if files.is_empty() {
+        Kind::Rollback { new } => {
+            let list: Vec<_> = i.changes.iter().filter(|c| git::covers(&root, &w.path, c)).collect();
+            // Before the first commit, or in a project that is not in it yet, deleting the new files would delete the whole project.
+            let main = app.dir().join("CMakeLists.txt");
+            let uncommitted = !i.has_head || i.changes.iter().any(|c| c.is_new() && root.join(&c.path) == main);
+            let can_delete = !uncommitted && list.iter().any(|c| c.removable());
+            let delete = can_delete && *new;
+            let files: Vec<_> = list.into_iter().filter(|c| !c.untracked() || delete && c.removable()).collect();
+            if files.is_empty() && !can_delete {
                 ui.label(tr!("git.no_changes"));
                 return true;
             }
             ui.label(tr!("git.rollback_text"));
+            if can_delete {
+                ui.checkbox(new, tr!("git.rollback_new"));
+                ui.label(if delete { tr!("git.rollback_deletes") } else { tr!("git.rollback_keeps") });
+            }
             ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                for c in files {
+                for c in &files {
                     let hint = change_hint(c.letter());
                     let r = ui.colored_label(change_color(ui, c.letter(), false), &c.path).on_hover_text(hint);
                     r.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {hint}", c.path)));
                 }
             });
-            let pressed = dialogs::colored_buttons(ui, tr!("git.rollback_button"), !busy, DANGER);
+            let pressed = dialogs::colored_buttons(ui, tr!("git.rollback_button"), !busy && !files.is_empty(), DANGER);
             if pressed == Some(true) {
-                let path = w.path.clone();
-                app.git_run(&root, act, Then::Close, move || git::rollback(&dir, &path));
+                // Only the files shown here, even if others have appeared since.
+                let names: BTreeSet<_> = files.iter().filter(|c| delete && c.removable()).map(|c| c.path.clone()).collect();
+                let removed = names.iter().map(|n| root.join(n)).collect();
+                let (path, history) = (w.path.clone(), app.local_history());
+                app.git_run(&root, act, Then::Removed(removed), move || git::rollback(&dir, &path, &names, |f| history.record_tree(f)));
             }
             pressed
         }

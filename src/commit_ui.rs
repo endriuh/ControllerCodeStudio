@@ -436,7 +436,7 @@ fn files_part(app: &mut App, ui: &mut Ui, root: &Path, form: &mut CommitForm, i:
             if ui.add_enabled(!busy, Icon::RESET.only()).on_hover_text(tr!("git.refresh")).clicked() && app.save_all() {
                 app.git_info(root);
             }
-            let file = form.preview.as_ref().map(|p| &p.file).filter(|f| i.changes.iter().any(|c| c.path == **f && !c.untracked()));
+            let file = form.preview.as_ref().map(|p| &p.file).filter(|f| i.changes.iter().any(|c| c.path == **f && (!c.untracked() || c.removable())));
             let free = !busy && !app.git.running();
             if ui.add_enabled(free && file.is_some(), Icon::UNDO.only()).on_hover_text(tr!("git.rollback")).clicked() {
                 rollback = file.map(|f| root.join(f));

@@ -3294,6 +3294,17 @@ fn panels_collapse_and_consoles_clear() {
     let maximized = h.output().viewport_output.values()
         .any(|v| v.commands.contains(&egui::ViewportCommand::Maximized(true)));
     assert!(maximized, "opening a project enlarges the window");
+    // The start screen returns to its first size and cannot be maximized.
+    let sent = |h: &H| h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>();
+    assert!(h.state_mut().close_project());
+    h.step();
+    let off = egui::ViewportCommand::EnableButtons { close: true, minimized: true, maximize: false };
+    let size = egui::ViewportCommand::InnerSize(controller_code_studio::ui::WINDOW_SIZE.into());
+    let commands = sent(&h);
+    assert!([egui::ViewportCommand::Maximized(false), off, size].iter().all(|c| commands.contains(c)), "{commands:?}");
+    assert!(h.state_mut().open_project(&p));
+    h.step();
+    assert!(sent(&h).contains(&egui::ViewportCommand::EnableButtons { close: true, minimized: true, maximize: true }));
     // A loaded environment changes the status bar, and further on we compare the positions of its texts.
     wait(&mut h, "environment", 20, |h| !h.state().env_loading);
 
@@ -5375,6 +5386,29 @@ fn git_menus_work_for_files() {
     button(&mut h, "Rollback");
     git_idle(&mut h, "rolling back the changes");
     assert!(read(&main) == MAIN && h.state().dialog.is_none());
+
+    // A new component that is not in any commit: its files and folders disappear, and so do the open tabs.
+    let led = p.join("components/led");
+    std::fs::create_dir_all(led.join("include")).unwrap();
+    for (f, text) in [("CMakeLists.txt", "idf_component_register(SRCS \"led.c\")\n"), ("led.c", "int led;\n"), ("include/led.h", "\n")] {
+        std::fs::write(led.join(f), text).unwrap();
+    }
+    h.state_mut().open_file(&led.join("led.c"));
+    h.run_steps(3);
+    h.state_mut().git(Act::Rollback, &p);
+    let listed = |h: &H| h.query_by_label_contains("components/led/led.c: ").is_some();
+    git_wait(&mut h, "new files in the rollback window", 6, listed);
+    shot(&mut h, "git-rollback-new");
+    h.get_by_label("Also delete new files").click();
+    h.run_steps(3);
+    assert!(!listed(&h));
+    h.get_by_label("Also delete new files").click();
+    h.run_steps(3);
+    button(&mut h, "Rollback");
+    git_idle(&mut h, "deleting the new files");
+    assert!(!p.join("components").exists() && h.state().dialog.is_none());
+    assert!(read(&main) == MAIN && !h.state().docs.iter().any(|d| d.path.starts_with(&led)));
+    assert!(!h.state().local_history().versions(&led.join("led.c")).is_empty());
 
     // A conflict: the reason stays in the window, and the operation can be aborted from it.
     git::new_branch(&p, "other", "HEAD", true).unwrap();

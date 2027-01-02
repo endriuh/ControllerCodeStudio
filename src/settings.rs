@@ -184,6 +184,7 @@ impl Settings {
         s.style.normalize();
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.console_font_size = s.console_font_size.clamp(7.0, 40.0);
+        s.terminal.font.update_name();
         s.terminal.font_size = s.terminal.font_size.clamp(7.0, 40.0);
         s.bottom_height = s.bottom_height.clamp(100.0, 4000.0);
         s.tree_width = s.tree_width.clamp(100.0, 4000.0);

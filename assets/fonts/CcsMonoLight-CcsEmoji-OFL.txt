@@ -1,4 +1,10 @@
-Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+CCS Mono Light: based on JetBrains Mono NL Light
+Copyright 2020 The JetBrains Mono NL Project Authors (https://github.com/JetBrains/JetBrainsMonoNL)
+
+CCS Emoji: based on Noto Emoji
+Copyright 2013 Google Inc. All Rights Reserved.
+
+Modifications for ControllerCodeStudio: Copyright 2027 endriuh (https://github.com/endriuh/ControllerCodeStudio)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

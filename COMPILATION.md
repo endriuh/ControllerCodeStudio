@@ -41,6 +41,20 @@ If one package fails, the script still builds the next ones and lists the failed
 All scripts compile the program in the same container and share the files in `target/packages`.<br>
 Installing these packages is described in [INSTALL.md](INSTALL.md#6-deb-rpm-arch-linux-and-flatpak-packages).
 
+## Fonts
+
+The finished fonts are in `assets/fonts` and are built into the program, so compiling it does not need this step.<br>
+To make them again from the original fonts, run:
+
+```sh
+pip install fonttools
+scripts/build-fonts.py <folder with the original fonts>
+```
+
+- The script lists the original files and checks that they are the expected versions.
+- `Ubuntu-Light.ttf`, `Hack-Regular.ttf`, `NotoEmoji-Regular.ttf` and `emoji-icon-font.ttf` are in the `epaint_default_fonts` 0.38.1 package from crates.io.
+- `Ubuntu-R.ttf`, `DejaVuSansMono.ttf` and `JetBrainsMonoNL-Light.ttf` are in the `assets` folder of commit `fc00618`.
+
 ## Version number
 
 The version is stored only in `version.txt`, e.g. `1.0.0`.<br>

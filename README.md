@@ -219,4 +219,6 @@ The program and its source code are available under the [PolyForm Strict License
 - You may not change the program or publish changed versions of it.
 - You may not sell the program or distribute copies of it, share a link to this repository instead.
 
-This is only a summary, the text in [LICENSE.md](LICENSE.md) is binding. <br>The fonts in `assets` and the libraries used by the program have their own licenses.
+This is only a summary, the text in [LICENSE.md](LICENSE.md) is binding. <br>The libraries used by the program have their own licenses.
+
+The fonts built into the program (CCS Sans, CCS Code, CCS Mono, CCS Emoji and CCS Symbols) are modified versions of free fonts. <br>They keep the licenses of the originals, which are in [assets/fonts](assets/fonts) together with information about the original authors.

@@ -3518,7 +3518,7 @@ fn terminal_settings_change_the_font_and_background() {
     let mut h = harness(&cfg);
     assert!(h.state_mut().open_project(&p));
     h.state_mut().settings.ai.options_mut(Agent::Claude).command = agent.display().to_string();
-    assert_eq!(h.state().settings.terminal.font.name, "DejaVu Sans Mono");
+    assert_eq!(h.state().settings.terminal.font.name, "CCS Mono");
     h.state_mut().open_tab(Tab::Ai);
     h.state_mut().start_ai();
     wait(&mut h, "start", 10, |h| h.state().ai.as_ref().is_some_and(|c| c.term.text().contains("ready")));
@@ -3537,9 +3537,9 @@ fn terminal_settings_change_the_font_and_background() {
     assert_eq!(sliders, [Some(10.0), Some(95.0)]);
     h.query_all_by_role(Role::ComboBox).last().unwrap().click();
     h.run_steps(3);
-    h.get_by_label("JetBrains Mono NL Light").scroll_to_me();
+    h.get_by_label("CCS Mono Light").scroll_to_me();
     h.run_steps(20);
-    h.get_by_label("JetBrains Mono NL Light").click();
+    h.get_by_label("CCS Mono Light").click();
     h.run_steps(3);
     h.get_by_label("amber").click();
     h.run_steps(3);
@@ -3555,7 +3555,7 @@ fn terminal_settings_change_the_font_and_background() {
     assert!(heights.len() == 3 && heights.iter().all(|h| *h >= 26.0), "{heights:?}");
     save_settings(&mut h);
     let saved = Settings::load(&cfg);
-    assert_eq!((saved.terminal.font.name.as_str(), saved.terminal.background), ("JetBrains Mono NL Light", Some(0)));
+    assert_eq!((saved.terminal.font.name.as_str(), saved.terminal.background), ("CCS Mono Light", Some(0)));
     assert_eq!(Look::terminal(&saved).background, egui::Color32::BLACK);
     assert_eq!(Look::console(&saved).background, console);
     assert_eq!(Look::terminal(&saved).text, egui::Color32::from_rgb(0xFF, 0xC8, 0x57));

@@ -1,3 +1,7 @@
+CCS Sans and CCS Sans Light: derivatives of Ubuntu and Ubuntu Light
+Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0
+Modifications for ControllerCodeStudio: Copyright 2027 endriuh (https://github.com/endriuh/ControllerCodeStudio)
+
 -------------------------------
 UBUNTU FONT LICENCE Version 1.0
 -------------------------------

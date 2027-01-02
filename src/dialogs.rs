@@ -344,21 +344,37 @@ fn to_center(ui: &Ui, id: &str) {
     ui.data_mut(|d| d.remove_temp::<Position>(place_id(id)));
 }
 
-/// A window that can be moved by the handle from [`handle`], but only so that all of it stays visible.
+/// A window that can be moved by its bar from [`title_bar`], but only so that all of it stays visible.
 fn modal<T>(ui: &Ui, id: &str, frame: egui::Frame, content: impl FnOnce(&mut Ui) -> T) -> egui::ModalResponse<T> {
     let place = place_id(id);
     let Position { offset: wanted, size } = ui.data(|d| d.get_temp(place)).unwrap_or_default();
     let room = ((ui.ctx().content_rect().size() - size) / 2.0).max(egui::Vec2::ZERO);
     let offset = wanted.clamp(-room, room);
-    // The handle is in the title, which does not know its window.
+    // The title bar does not know its window.
     let drag = egui::Id::unique("window-drag");
-    ui.data_mut(|d| d.remove_temp::<egui::Vec2>(drag));
+    let border = frame.stroke.width;
+    ui.data_mut(|d| {
+        d.remove_temp::<egui::Vec2>(drag);
+        d.insert_temp(bar_id(), (frame.inner_margin, size.x - 2.0 * border));
+    });
+    let radius = frame.corner_radius;
+    let mut background = None;
     let mut window = Modal::new(egui::Id::unique(id)).frame(frame);
     window.area = window.area.anchor(egui::Align2::CENTER_CENTER, offset);
     let r = window.show(ui.ctx(), |ui| {
         crate::ui::window_buttons(ui);
+        background = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
         content(ui)
     });
+    // Drawn under the title, but only now, when the width of the window is known.
+    if let Some((painter, place)) = background {
+        let mut bar = r.response.rect.shrink(border);
+        bar.max.y = bar.top() + TITLE_BAR;
+        let shade = if ui.visuals().dark_mode { egui::Color32::from_white_alpha(16) } else { egui::Color32::from_black_alpha(22) };
+        let corners = egui::CornerRadius { sw: 0, se: 0, ..radius };
+        let line = egui::Shape::hline(bar.x_range(), bar.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
+        painter.set(place, egui::Shape::Vec(vec![egui::Shape::rect_filled(bar, corners, shade), line]));
+    }
     // While dragging we remember the position from before the limit, so that the window does not come off the pointer.
     let moved = ui.data_mut(|d| d.remove_temp::<egui::Vec2>(drag)).map_or(offset, |by| wanted + by);
     if moved != wanted {
@@ -368,42 +384,51 @@ fn modal<T>(ui: &Ui, id: &str, frame: egui::Frame, content: impl FnOnce(&mut Ui)
     r
 }
 
-/// The space above and below the title that also moves the window.
-const TITLE_SPACE: f32 = 8.0;
+/// The height of the title bar.
+const TITLE_BAR: f32 = 38.0;
 
-/// The handle for moving the window, as large as the title with the space around it. It must be created before the buttons, so that
-/// they are above it. The buttons set their own cursor, because the handle under them is hovered too.
-fn handle(ui: &Ui) {
-    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(28.0) + 2.0 * TITLE_SPACE);
-    let bar = egui::Rect::from_min_size(ui.cursor().min - egui::vec2(0.0, TITLE_SPACE), size);
-    moves_window(ui, ui.interact(bar, ui.scope_id().with("handle"), egui::Sense::drag()));
-}
-
-fn moves_window(ui: &Ui, r: egui::Response) {
-    let r = r.on_hover_cursor(egui::CursorIcon::Grab);
+/// The title bar: a separate strip across the whole window, like in the windows of the system. Dragging any part of it moves the window.
+/// `right` adds buttons before the close button; they must set their own cursor, because the bar under them is hovered too.
+/// Returns whether the close button was clicked.
+fn title_bar(ui: &mut Ui, text: &str, close_hint: &str, right: impl FnOnce(&mut Ui)) -> bool {
+    // The bar also covers the margin of the window, and a window can be wider than the space given to its content.
+    let (margin, width) = ui.data(|d| d.get_temp::<(egui::Margin, f32)>(bar_id())).unwrap_or_default();
+    let inner = ui.max_rect();
+    let min = egui::pos2(inner.left() - margin.leftf(), ui.cursor().top() - margin.topf());
+    let right_edge = (inner.right() + margin.rightf()).max(min.x + width);
+    let bar = egui::Rect::from_min_max(min, egui::pos2(right_edge, min.y + TITLE_BAR));
+    // Before the buttons, so that they are above it.
+    let r = ui.interact(bar, ui.scope_id().with("title-bar"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
     if r.dragged() {
         ui.set_cursor_icon(egui::CursorIcon::Grabbing);
         // Before `data_mut`, because reading also locks the context.
         let by = r.drag_delta();
         ui.data_mut(|d| d.insert_temp(egui::Id::unique("window-drag"), by));
     }
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(8.0, 0.0))).layout(layout));
+    let close = row.add(Icon::CLOSE.only()).on_hover_text(close_hint).on_hover_cursor(egui::CursorIcon::Default).clicked();
+    right(&mut row);
+    row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.add_space(6.0);
+        // Selecting the text would take over dragging the window.
+        ui.add(egui::Label::new(RichText::new(text).size(16.0).strong()).selectable(false).truncate());
+    });
+    ui.expand_to_include_x(inner.right());
+    ui.add_space(TITLE_BAR - margin.topf());
+    close
 }
 
-/// The window title with a close button that works like the Esc key.
+fn bar_id() -> egui::Id {
+    egui::Id::unique("window-title-bar")
+}
+
+/// The title bar of a window with a close button that works like the Esc key.
 pub fn title(ui: &mut Ui, text: &str) {
-    handle(ui);
-    ui.horizontal(|ui| {
-        // Selecting the text would take over dragging the window.
-        let label = egui::Label::new(RichText::new(text).size(20.0).strong()).selectable(false).sense(egui::Sense::drag());
-        let label = ui.add(label);
-        moves_window(ui, label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(Icon::CLOSE.only()).on_hover_text(tr!("common.close")).on_hover_cursor(egui::CursorIcon::Default).clicked() {
-                ui.close();
-            }
-        });
-    });
-    ui.add_space(TITLE_SPACE);
+    if title_bar(ui, text, tr!("common.close"), |_| {}) {
+        ui.close();
+    }
+    ui.add_space(12.0);
 }
 
 pub fn error(ui: &mut Ui, e: Option<&String>) {
@@ -1000,9 +1025,9 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
     ui.allocate_ui(size, |ui| {
         ui.set_min_size(size);
         let bar = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10));
-        // The title has its own spacing at the bottom.
-        let head = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 2 });
-        Panel::top("settings-title").frame(head).show(ui, |ui| title(ui, tr!("settings.title")));
+        if title_bar(ui, tr!("settings.title"), tr!("common.close"), |_| {}) {
+            ui.close();
+        }
         Panel::bottom("settings-buttons").frame(bar).show(ui, |ui| {
             done = settings_buttons(app, ui, &w.options);
         });
@@ -1504,7 +1529,7 @@ fn unsaved(app: &mut App, ui: &mut Ui) -> Next {
     next
 }
 
-/// The window with menuconfig, moved by the top bar. Esc and a click beside it do not close it: Esc belongs to menuconfig.
+/// The window with menuconfig, moved by the title bar. Esc and a click beside it do not close it: Esc belongs to menuconfig.
 fn menuconfig(app: &mut App, ui: &mut Ui) {
     if !app.menuconfig_open {
         return;
@@ -1518,18 +1543,13 @@ fn menuconfig(app: &mut App, ui: &mut Ui) {
         ui.set_min_size(size);
         ui.set_max_size(size);
         let Some(t) = &mut app.task else { return };
-        handle(ui);
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new("MenuConfig").size(20.0).strong()).selectable(false));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = ui.add(Icon::CLOSE.only()).on_hover_text(tr!("menuconfig.close_hint")).on_hover_cursor(egui::CursorIcon::Default).clicked();
-                if t.term.running() {
-                    let b = ui.button(tr!("console.abort")).on_hover_text(tr!("menuconfig.abort_hint"));
-                    abort = b.on_hover_cursor(egui::CursorIcon::Default).clicked();
-                }
-            });
+        close = title_bar(ui, "MenuConfig", tr!("menuconfig.close_hint"), |ui| {
+            if t.term.running() {
+                let b = ui.button(tr!("console.abort")).on_hover_text(tr!("menuconfig.abort_hint"));
+                abort = b.on_hover_cursor(egui::CursorIcon::Default).clicked();
+            }
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let r = t.term.show(ui, &crate::terminal::Look::console(&app.settings));
         let free = app.dialog.is_none() && ui.memory(|m| m.focused()).is_none();
         if std::mem::take(&mut app.focus_terminal) || free {

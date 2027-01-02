@@ -1085,6 +1085,41 @@ fn project_menu_lists_idf_commands() {
     }
 }
 
+/// The title bar reaches every edge of the window, also where the window has margins, and the content below it does not move the window.
+#[test]
+fn windows_move_by_the_whole_title_bar() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    for name in ["Settings", "License"] {
+        if name == "Settings" {
+            h.state_mut().settings_dialog();
+        } else {
+            h.state_mut().dialog = Some(controller_code_studio::dialogs::Dialog::License);
+        }
+        h.run_steps(5);
+        let close = |h: &H| h.get_by_label("✖").rect();
+        let text = h.query_all_by_label(name).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        let (left, right, y) = (text.left() - 12.0, close(&h).right() + 6.0, text.center().y);
+        for x in [left, (left + right) / 2.0, right] {
+            for (dy, moves) in [(-16.0, true), (0.0, true), (16.0, true), (26.0, false)] {
+                let (before, at, by) = (close(&h).center(), egui::pos2(x, y + dy), egui::vec2(-8.0, 9.0));
+                drag(&mut h, at, at + by);
+                let moved = close(&h).center() - before;
+                assert!((moved - if moves { by } else { egui::Vec2::ZERO }).length() < 2.0, "{name} {x} {dy}: {moved:?}");
+                if moves {
+                    drag(&mut h, at + by, at);
+                }
+            }
+        }
+        shot(&mut h, &format!("title-bar-{name}"));
+        h.get_by_label("✖").click();
+        h.run_steps(3);
+    }
+}
+
 /// The close button of a window lies on the handle for moving it, but has the usual cursor.
 #[test]
 fn close_button_has_an_arrow_cursor() {

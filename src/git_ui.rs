@@ -1581,6 +1581,8 @@ fn remotes_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool
         ui.label(tr!("git.no_remotes"));
     }
     let mut run = None::<Box<dyn FnOnce() -> Result<(), String> + Send>>;
+    // After an entry is removed, a new one is often added, and after it is saved there is nothing more to do.
+    let mut then = Then::Keep;
     for (n, address) in &i.remotes {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1607,6 +1609,7 @@ fn remotes_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool
     match dialogs::buttons(ui, label, !busy && !name.trim().is_empty() && !url.trim().is_empty()) {
         Some(true) => {
             let (root, name, url) = (root.clone(), name.clone(), url.clone());
+            then = Then::Close;
             run = Some(Box::new(move || if known { git::set_remote_url(&root, &name, &url) } else { git::add_remote(&root, &name, &url) }));
         }
         Some(false) => return false,
@@ -1614,7 +1617,7 @@ fn remotes_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool
     }
     if let Some(f) = run {
         w.error = None;
-        app.git_run(&root, Act::Remotes.title(), Then::Keep, f);
+        app.git_run(&root, Act::Remotes.title(), then, f);
     }
     true
 }

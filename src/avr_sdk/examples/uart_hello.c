@@ -77,7 +77,7 @@ int main(void)
 {
     uart_init();
     while (1) {
-        uart_print("Hello from AVR!\r\n");
+        uart_print("\tHelloWorld\r\n");
         _delay_ms(1000);
     }
 }

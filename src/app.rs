@@ -1395,8 +1395,9 @@ impl App {
         let Some(p) = &mut self.project else { return };
         let other_sdk = p.family() != Family::of_target(target);
         let (before, options) = (avr::Options::for_target(&p.target), p.avr());
-        p.target = target.into();
         let mut changed = None;
+        let old_target = std::mem::replace(&mut p.target, target.into());
+        let main = avr::is_target(&old_target).then(|| project::main_source(p.dir()).map(|f| p.dir().join(f))).flatten();
         if let Some(chip) = avr::find_chip(target) {
             let mut new = options.clone();
             let factory = avr::Options::for_target(target);
@@ -1418,6 +1419,17 @@ impl App {
         self.save_settings();
         if let Some(text) = changed {
             self.toast(text, false);
+        }
+        // Chips have other registers, so the code of a new project is made again, unless it has been changed.
+        if let Some(file) = main {
+            let open = self.docs.iter().find(|d| d.path == file).map(|d| d.text.clone());
+            let text = open.or_else(|| std::fs::read_to_string(&file).ok());
+            let new = avr::start_code(target);
+            if text.is_some_and(|t| t == avr::start_code(&old_target) && t != new) {
+                for e in self.write_changes(vec![(file, new)]) {
+                    self.toast(e, true);
+                }
+            }
         }
         if !other_sdk {
             return self.configure();

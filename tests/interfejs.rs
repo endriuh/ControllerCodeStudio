@@ -4881,6 +4881,7 @@ fn button(h: &mut H, name: &str) {
 
 #[test]
 fn git_repository_is_created_from_menu() {
+    use controller_code_studio::{git, git_ui};
     use egui_kittest::kittest::NodeT;
     let t = tempfile::tempdir().unwrap();
     let p = t.path().join("sample");
@@ -4905,6 +4906,29 @@ fn git_repository_is_created_from_menu() {
     button(&mut h, "Manage Remotes…");
     git_wait(&mut h, "remotes window", 6, |h| h.query_by_label_contains("There are no remotes yet").is_some());
     shot(&mut h, "git-remotes");
+    // The window closes after the address is saved; an error and removing leave it open.
+    let fill = |h: &mut H, field: &str, text: &str| {
+        h.get_by_label(field).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::CTRL, Key::A);
+        h.run_steps(2);
+        h.get_by_label(field).type_text(text);
+        h.run_steps(3);
+    };
+    fill(&mut h, "URL", "https://example.com/a.git");
+    fill(&mut h, "Name", "bad name");
+    button(&mut h, "Add");
+    h.run_steps(2);
+    git_idle(&mut h, "a wrong name");
+    assert!(h.state().dialog.is_some());
+    fill(&mut h, "Name", "origin");
+    button(&mut h, "Add");
+    git_wait(&mut h, "closing after adding", 6, |h| h.state().dialog.is_none());
+    assert_eq!(git::run(&p, &["remote", "get-url", "origin"]).unwrap().trim(), "https://example.com/a.git");
+    h.state_mut().git(git_ui::Act::Remotes, &p);
+    git_wait(&mut h, "the list", 6, |h| h.query_by_label_contains("a.git").is_some());
+    button(&mut h, "Remove");
+    git_wait(&mut h, "removing", 6, |h| h.query_by_label_contains("There are no remotes yet").is_some());
 }
 
 /// The buttons are after the port list, in the order Pull, Commit, Push, and in a narrow window they move together to a new row.
@@ -7413,7 +7437,7 @@ fn avr_is_after_the_other_families() {
     let p = h.state().project.clone().unwrap();
     assert_eq!((p.target.as_str(), p.avr().programmer.as_str(), p.avr().clock), ("atmega328p", "arduino", 16_000_000));
     assert_eq!(Project::open(p.dir()).unwrap().avr, p.avr);
-    assert!(h.state().docs[0].text.contains("#define LED PB5") && read(p.dir().join("CMakeLists.txt")).contains("AVR_SDK_PATH"));
+    assert!(h.state().docs[0].text.contains("HelloWorld") && !h.state().docs[0].text.contains("PORTB") && read(p.dir().join("CMakeLists.txt")).contains("AVR_SDK_PATH"));
     wait(&mut h, "environment", 30, |h| !h.state().env_loading && !h.state().task_running());
     h.state_mut().dialog = None;
     h.state_mut().toasts.clear();
@@ -7460,6 +7484,15 @@ fn avr_is_after_the_other_families() {
     h.state_mut().set_target("attiny85");
     let o = h.state().project.as_ref().unwrap().avr();
     assert_eq!((o.programmer.as_str(), o.clock), ("usbasp", 1_000_000));
+    // The code of a new project fits the new chip, but changed code stays.
+    let code = |h: &H| h.state().docs[0].text.clone();
+    assert!(!code(&h).contains("HelloWorld") && code(&h).contains("#define LED PB1"));
+    h.state_mut().set_target("atmega8a");
+    assert!(code(&h).contains("HelloWorld") && code(&h).contains("UCSRA"));
+    let mine = code(&h).replace("HelloWorld", "Mine");
+    h.state_mut().docs[0].set_text(mine.clone());
+    h.state_mut().set_target("attiny85");
+    assert_eq!(code(&h), mine);
     h.state_mut().stop_task();
     h.state_mut().dialog = None;
     let p = h.state().project.clone().unwrap();
@@ -7546,7 +7579,7 @@ fn avr_builds(name: &str, kind: &str, board: &str) {
     // An error in the code is on the list of problems.
     let main = h.state().docs[0].path.clone();
     let text = read(&main);
-    h.state_mut().docs[0].set_text(text.replace("DDRB", "WRONG"));
+    h.state_mut().docs[0].set_text(text.replace("    while (1)", "    WRONG;\n    while (1)"));
     h.state_mut().build();
     wait(&mut h, "a failed build", 60, |h| !h.state().task_running() && !h.state().build_problems.is_empty());
     assert!(h.state().build_problems.iter().any(|p| p.file == main && p.message.contains("WRONG")), "{:?}", h.state().build_problems.len());
@@ -7693,9 +7726,19 @@ int main(void)
 "#;
     let t = tempfile::tempdir().unwrap();
     let mut h = with_avr(t.path(), "nano", "Empty C project", "Arduino Nano");
-    h.state_mut().docs[0].set_text(format!("#define BAUD 9600\n{PROGRAM}"));
-    h.key_press(Key::F5);
     let text = |h: &H| h.state().task.as_ref().map(|t| t.term.text()).unwrap_or_default();
+    h.key_press(Key::F5);
+    wait(&mut h, "the code of a new project", 90, |h| text(h).contains("\n        HelloWorld"));
+    // The text comes once and not all the time.
+    let start = Instant::now();
+    wait(&mut h, "the silence", 10, |_| start.elapsed() > Duration::from_secs(3));
+    assert_eq!(text(&h).matches("HelloWorld").count(), 1, "{}", text(&h));
+    shot(&mut h, "avr-nano-start");
+    h.state_mut().stop_task();
+    wait(&mut h, "the end of the monitor", 20, |h| !h.state().task_running());
+    h.state_mut().docs[0].set_text(format!("#define BAUD 9600\n{PROGRAM}"));
+    // The console has the focus, so the key would go to it.
+    h.state_mut().run_all();
     wait(&mut h, "the program on the board", 90, |h| text(h).contains("tick"));
     shot(&mut h, "avr-nano");
     // The port is free and the next key goes to the chip.
@@ -7721,6 +7764,25 @@ int main(void)
     wait(&mut h, "the program from the file", 60, |h| text(h).contains("tick"));
     h.state_mut().stop_task();
     wait(&mut h, "the end of the monitor", 20, |h| !h.state().task_running());
+}
+
+/// The code of a new project for every chip, in both languages.
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_start_code_fits_every_chip() {
+    use controller_code_studio::{avr, idf};
+    let env = idf::load_env(&idf::scan_root(&avr_root())[0]).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    for c in &avr::CHIPS {
+        for (file, program) in [("a.c", "avr-gcc"), ("a.cpp", "avr-g++")] {
+            std::fs::write(t.path().join(file), avr::start_code(c.target)).unwrap();
+            let clock = avr::Options::for_target(c.target).clock;
+            let out = std::process::Command::new(env.find(program).unwrap())
+                .args([&format!("-mmcu={}", c.target), &format!("-DF_CPU={clock}UL"), "-Os", "-Wall", "-Werror", file, "-o", "a.elf"])
+                .current_dir(t.path()).output().unwrap();
+            assert!(out.status.success(), "{}: {}", c.name, String::from_utf8_lossy(&out.stderr));
+        }
+    }
 }
 
 /// Every example for the chips most often used without a board.

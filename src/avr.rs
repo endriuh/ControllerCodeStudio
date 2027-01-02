@@ -118,16 +118,6 @@ impl Chip {
     pub fn has_uart(&self) -> bool {
         self.target.starts_with("atmega") || matches!(self.target, "attiny2313" | "attiny2313a" | "attiny4313" | "attiny1634")
     }
-
-    /// The pin for the LED in a new project: the one with an LED on popular boards.
-    fn led(&self) -> &'static str {
-        match self.target {
-            "atmega640" | "atmega1280" | "atmega2560" => "PB7",
-            // PB5 is the reset pin there.
-            t if t.starts_with("attiny") => "PB1",
-            _ => "PB5",
-        }
-    }
 }
 
 pub fn find_chip(target: &str) -> Option<&'static Chip> {
@@ -298,7 +288,7 @@ impl Options {
 
 /// Not in the “espressif” directory, because these chips do not come from Espressif.
 pub fn default_root() -> PathBuf {
-    if cfg!(windows) { PathBuf::from("C:\\avr") } else { dirs::home_dir().unwrap_or_default().join("avr") }
+    if cfg!(windows) { PathBuf::from("C:\\avr") } else { dirs::home_dir().unwrap_or_default().join(".avr") }
 }
 
 pub fn is_sdk(dir: &Path) -> bool {
@@ -417,14 +407,71 @@ pub fn example(sdk: &Path, name: &Path) -> PathBuf {
     sdk.join("examples").join(name).with_extension("c")
 }
 
-/// The code of a new project: a blinking LED.
+/// The code of a new project: a text for the monitor. It touches no other pins, because on the user's own board anything may be there.
+/// Only chips without a UART blink an LED instead, because they have no other way to show that the program works.
 pub fn start_code(target: &str) -> String {
-    let led = find_chip(target).map_or("PB1", Chip::led);
-    format!(
-        "#include <avr/io.h>\n#include <util/delay.h>\n\n#define LED {led}\n\nint main(void)\n{{\n    DDRB |= _BV(LED);\n    while (1) {{\n        \
-         PORTB ^= _BV(LED);\n        _delay_ms(500);\n    }}\n}}\n"
-    )
+    if !find_chip(target).is_some_and(Chip::has_uart) {
+        return START_LED.into();
+    }
+    let text = START_UART.to_owned();
+    // Older chips have the same registers without the number.
+    match target {
+        "atmega8" | "atmega8a" | "atmega16" | "atmega16a" | "atmega32" | "atmega32a" | "attiny2313" | "attiny2313a" | "attiny4313" => {
+            ["UCSR0A", "UCSR0B", "UBRR0H", "UBRR0L", "UDRE0", "UDR0", "TXEN0", "U2X0"]
+                .iter()
+                .fold(text, |t, name| t.replace(name, &name.replace('0', "")))
+        }
+        _ => text,
+    }
 }
+
+const START_LED: &str = r"#include <avr/io.h>
+#include <util/delay.h>
+
+// The pin with the LED. Change it if your board has it elsewhere.
+#define LED PB1
+
+int main(void)
+{
+    DDRB |= _BV(LED);
+    while (1) {
+        PORTB ^= _BV(LED);
+        _delay_ms(500);
+    }
+}
+";
+
+const START_UART: &str = r#"#include <avr/io.h>
+#include <stdio.h>
+
+#define BAUD 9600
+#include <util/setbaud.h>
+
+// printf() sends every character with this function.
+static int uart_put(char c, FILE *stream)
+{
+    loop_until_bit_is_set(UCSR0A, UDRE0);
+    UDR0 = c;
+    return 0;
+}
+
+static void uart_init(void)
+{
+    UBRR0H = UBRRH_VALUE;
+    UBRR0L = UBRRL_VALUE;
+    UCSR0A = USE_2X ? _BV(U2X0) : 0;
+    UCSR0B = _BV(TXEN0);
+    fdevopen(uart_put, NULL);
+}
+
+int main(void)
+{
+    uart_init();
+    printf("\tHelloWorld\n");
+    while (1) {
+    }
+}
+"#;
 
 /// The `.hex` file from the last build, also when it has been deleted since.
 pub fn built_app(project: &Path) -> Option<PathBuf> {

@@ -1566,9 +1566,10 @@ impl App {
                 let s = ui.spacing();
                 let (gap, edges) = (s.item_spacing.x, 2.0 * s.button_padding.x);
                 let cross = CLOSE_SIZE + 2.0 * s.icon_spacing;
-                // The room for the buttons of any tab, so that the widths do not depend on the selected one. “Save log” also has an icon.
+                // The room for the buttons of any tab, so that the widths do not depend on the selected one. Two of them also have an icon.
                 let button = |w: f32| w + 2.0 * old.button_padding.x + old.item_spacing.x;
-                let buttons = button(width(tr!("monitor.save")) + 15.0).max(button(width(tr!("console.abort")))) + button(width(tr!("console.clear")));
+                let first = (width(tr!("monitor.save")).max(width(tr!("toolbar.stop"))) + 15.0).max(width(tr!("console.abort")));
+                let buttons = button(first) + button(width(tr!("console.clear")));
                 let labels: Vec<_> = tabs.iter().map(|(_, label)| width(label)).collect();
                 let widest = labels.iter().copied().fold(0.0, f32::max);
                 let room = ui.available_width() - buttons - gap * tabs.len() as f32;
@@ -1686,6 +1687,8 @@ impl App {
             task_state(ui, t, dark);
         }
         let exit = t.term.exit_code();
+        // While the project is still being built before the monitor, the button interrupts the build.
+        let monitor = t.kind == TaskKind::Monitor && t.term.monitor_started();
         let progress = (t.kind == TaskKind::Eim).then(|| t.term.eim_progress());
         let offline = t.offline;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1693,7 +1696,12 @@ impl App {
                 t.term.clear(false);
             }
             if exit.is_none() {
-                if ui.button(tr!("console.abort")).clicked() {
+                let stop = if monitor {
+                    ui.add(Icon::STOP.button(tr!("toolbar.stop"))).on_hover_text(tr!("monitor.stop_hint"))
+                } else {
+                    ui.button(tr!("console.abort"))
+                };
+                if stop.clicked() {
                     self.stop_task();
                 }
             } else if on_start && ui.add(Icon::CLOSE.only()).on_hover_text(tr!("console.close")).clicked() {

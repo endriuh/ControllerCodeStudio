@@ -594,6 +594,7 @@
   "monitor.save_hint": "Zapisz do pliku cały log, bez filtra i z godziną przy każdej linii. Dalsze linie są dopisywane, aż zakończysz zapis lub monitor.",
   "monitor.save_title": "Zapisz log monitora",
   "monitor.saved": "Zapisano log: {path}",
+  "monitor.stop_hint": "Kończy monitor portu i zwalnia port. Tekst w konsoli zostaje.",
   "monitor.stop_saving": "Zakończ zapis",
   "monitor.stop_saving_hint": "Log jest zapisywany do {path}",
   "monitor.tag": "Znacznik",

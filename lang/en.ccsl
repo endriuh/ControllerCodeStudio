@@ -594,6 +594,7 @@
   "monitor.save_hint": "Save the whole log to a file, unfiltered and with the time of each line. New lines are appended until you stop saving or the monitor ends.",
   "monitor.save_title": "Save the monitor log",
   "monitor.saved": "Log saved: {path}",
+  "monitor.stop_hint": "Ends the port monitor and frees the port. The text in the console stays.",
   "monitor.stop_saving": "Stop saving",
   "monitor.stop_saving_hint": "The log is being saved to {path}",
   "monitor.tag": "Tag",

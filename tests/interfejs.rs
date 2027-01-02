@@ -6589,6 +6589,12 @@ fn monitor_filters_and_saves_log() {
     shot(&mut h, "monitor-narrow");
     let (tag, save) = (h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Tag").rect(), h.get_by_label("Save log").rect());
     assert!(tag.right() < save.left(), "{tag:?} {save:?}");
+    // The toolbar has a button with the same text.
+    let stops = |h: &H| h.get_all_by_label("Stop").count();
+    let (stop, clear) = (h.get_all_by_label("Stop").last().unwrap().rect(), h.get_by_label("Clear").rect());
+    assert!(stop.right() < clear.left() && clear.left() - stop.right() < 20.0 && stop.top() == clear.top(), "{stop:?} {clear:?}");
+    let tabs = ["Console", "CMake", "Terminal", "Problems", "Symbols"].map(|l| h.get_by_role_and_label(egui::accesskit::Role::Button, l).rect().right());
+    assert!(tabs.iter().all(|t| *t <= stop.left()), "{tabs:?} {stop:?}");
 
     // The filter stays after the monitor is started again, and “Clear” also removes the remembered lines.
     let first = h.state().task.as_ref().unwrap().term.started;
@@ -6600,7 +6606,14 @@ fn monitor_filters_and_saves_log() {
     h.state_mut().monitor = Default::default();
     h.run_steps(3);
     assert!(!text(&h).contains("retrying"), "{}", text(&h));
-    h.state_mut().stop_task();
+
+    // The button ends the monitor and disappears with it, and the text stays.
+    start(&mut h);
+    wait(&mut h, "third monitor", 10, |h| text(h).contains("retrying") && stops(h) == 2);
+    h.get_all_by_label("Stop").last().unwrap().click();
+    wait(&mut h, "end of the monitor", 10, |h| !h.state().task_running());
+    h.run_steps(3);
+    assert!(stops(&h) == 1 && h.query_by_label("Abort").is_none() && text(&h).contains("retrying"));
 }
 
 /// The partition table window: a ready-made ESP-IDF table, errors shown live and saving to `partitions.csv` and `sdkconfig`.

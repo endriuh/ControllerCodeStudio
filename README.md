@@ -66,7 +66,7 @@ written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espr
   through GDB Stub: the program itself offers to enable it. <br>Such a chip has only a few breakpoints (two on the ESP32), the program then does not receive text
   from the port, and the very beginning of `app_main` may run before the connection is made.
 - **Port monitor** – the bar above the log turns on the time at every line and filters the log by level (I, W, E, D, V) and tag (e.g. `wifi, main`),
-  also for earlier lines. “Save log” saves the whole log with the date and time to a file, without the filter, and appends further lines until the recording ends.
+  also for earlier lines. “Save log” saves the whole log with the date and time to a file, without the filter, and appends further lines until the recording ends. <br>The “Stop” button next to “Clear” ends the monitor and frees the port.
 - **Partition table** – the “Project” menu opens a table instead of writing `partitions.csv` by hand: a bar shows the flash usage, and errors
   (e.g. overlapping partitions) are visible right away. <br>Saving also enables the custom table and the chosen flash size in `sdkconfig`.
 - **Program size** – after every build the status bar shows the flash and RAM usage and the change since the previous build.

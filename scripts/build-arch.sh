@@ -23,7 +23,7 @@ pkgrel=1
 pkgdesc="IDE for ESP32 microcontrollers based on ESP-IDF"
 arch=('$ARCH')
 url="https://github.com/endriuh/ControllerCodeStudio"
-license=('PolyForm-Noncommercial-1.0.0')
+license=('LicenseRef-ControllerCodeStudio')
 depends=('glibc' 'libgcc' 'libxkbcommon' 'libxkbcommon-x11' 'libglvnd' 'libx11' 'libxcursor' 'libxi')
 optdepends=('git: downloading ESP-IDF and version control'
             'cmake: building ESP-IDF projects'

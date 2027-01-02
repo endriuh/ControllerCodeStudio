@@ -11,7 +11,7 @@ pub const PAGE: &str = "https://github.com/endriuh/ControllerCodeStudio";
 pub const GUIDE: &str = "https://github.com/endriuh/ControllerCodeStudio#readme";
 pub const ISSUES: &str = "https://github.com/endriuh/ControllerCodeStudio/issues";
 const LICENSE: &str = include_str!("../LICENSE.md");
-const LICENSE_NAME: &str = "PolyForm Noncommercial 1.0.0";
+const LICENSE_NAME: &str = "PolyForm Strict 1.0.0 + Additional Permission";
 
 pub fn open(ui: &Ui, url: &str) {
     ui.ctx().open_url(OpenUrl::new_tab(url));
@@ -19,7 +19,7 @@ pub fn open(ui: &Ui, url: &str) {
 
 /// The copyright line, taken from the license so that it is in one place.
 fn copyright() -> &'static str {
-    let line = LICENSE.lines().next().unwrap_or_default().trim_start_matches("Required Notice: ");
+    let line = LICENSE.lines().next().unwrap_or_default();
     line.split(" (").next().unwrap_or(line)
 }
 
@@ -82,8 +82,6 @@ pub fn license(ui: &mut Ui) {
             } else if let Some(head) = text.strip_prefix("# ") {
                 ui.add_space(6.0);
                 ui.label(RichText::new(head).size(18.0).strong());
-            } else if let Some(quote) = text.strip_prefix("> ") {
-                ui.indent("quote", |ui| ui.label(quote));
             } else {
                 ui.label(text);
             }
@@ -95,15 +93,11 @@ pub fn license(ui: &mut Ui) {
     }
 }
 
-/// A line of the license without the Markdown marks: emphasis, code, addresses in `<…>` and links to other sections.
+/// A line of the license without the Markdown marks: emphasis, code and addresses in `<…>`.
 fn plain(line: &str) -> String {
-    let mut text = line.replace("**", "").replace(['*', '`'], "");
+    let text = line.replace("**", "").replace(['*', '`'], "");
     if let Some(url) = text.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
         return url.to_owned();
-    }
-    while let Some(middle) = text.find("](#") {
-        let (Some(start), Some(end)) = (text[..middle].rfind('['), text[middle..].find(')')) else { break };
-        text = format!("{}{}{}", &text[..start], &text[start + 1..middle], &text[middle + end + 1..]);
     }
     text
 }
@@ -115,9 +109,9 @@ mod tests {
     #[test]
     fn license_has_no_markdown_marks() {
         assert!(copyright().starts_with("Copyright 2") && copyright().ends_with("endriuh"), "{}", copyright());
-        assert!(LICENSE.contains("# PolyForm Noncommercial License 1.0.0"));
+        assert!(LICENSE.contains("# PolyForm Strict License 1.0.0"));
+        assert!(LICENSE.contains("# Additional Permission: Commercial Use"));
         let text: Vec<_> = LICENSE.lines().map(plain).collect();
         assert!(text.iter().all(|l| !l.contains(['*', '`', '[', ']', '<'])), "{text:?}");
-        assert!(text.iter().any(|l| l.contains("according to Distribution License and make changes")));
     }
 }

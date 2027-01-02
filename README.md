@@ -208,10 +208,12 @@ and problem reports open in the browser. <br>**About → Copy version details** 
 
 ## License
 
-The program and its source code are available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+The program and its source code are available under the [PolyForm Strict License 1.0.0 with an additional permission for commercial use](LICENSE.md).
 
-- You may download, compile, use and change the program for free, and use its code in your own noncommercial projects.
-- You may not sell the program or its code, or use them for commercial purposes.
-- If you pass on the program or any part of its code, include the license and the `Required Notice` line from it.
+- You may download, compile and use the original program for free.
+- Companies and their employees may use the original program for free to create their own programs, including commercial ones.
+- The programs you create are yours, including the code from templates and examples that the program inserts in your projects.
+- You may not change the program or publish changed versions of it.
+- You may not sell the program or distribute copies of it, share a link to this repository instead.
 
 This is only a summary, the text in [LICENSE.md](LICENSE.md) is binding. <br>The fonts in `assets` and the libraries used by the program have their own licenses.

@@ -406,7 +406,7 @@
   "help.license_name": "License: {name}",
   "help.report": "Report a problem",
   "help.shortcuts": "Keyboard shortcuts",
-  "help.summary": "Free for noncommercial use. Selling the program or its code is not allowed.",
+  "help.summary": "Free to use, also for creating commercial programs. Changing, publishing and selling the program is not allowed.",
   "help.system": "System: {system}",
   "history.before": "before a change or deletion",
   "history.content": "Content of the deleted file",

@@ -1,8 +1,18 @@
-Required Notice: Copyright 2027 endriuh (https://github.com/endriuh/ControllerCodeStudio)
+Copyright 2027 endriuh (https://github.com/endriuh/ControllerCodeStudio)
 
-# PolyForm Noncommercial License 1.0.0
+# Additional Permission: Commercial Use of the Unmodified Software
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+In addition to the license below, the licensor permits any individual or organization, including companies and their employees and contractors, to use the unmodified software, free of charge, to create, build, test and maintain their own programs and products, including commercial ones.
+
+For this purpose, you may install and copy the unmodified software within your organization.
+
+Programs you create with the software belong to you.  You may use, change, distribute and sell code that the software inserts or generates in your projects, such as templates and examples, without restriction.
+
+This permission does not allow you to change the software, or to sell, rent, publish or distribute it, or any part of it, except for the inserted or generated code described above.
+
+# PolyForm Strict License 1.0.0
+
+<https://polyformproject.org/licenses/strict/1.0.0>
 
 ## Acceptance
 
@@ -10,21 +20,7 @@ In order to get any license under these terms, you must agree to them as both st
 
 ## Copyright License
 
-The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose.  However, you may only distribute the software according to [Distribution License](#distribution-license) and make changes or new works based on the software according to [Changes and New Works License](#changes-and-new-works-license).
-
-## Distribution License
-
-The licensor grants you an additional copyright license to distribute copies of the software.  Your license to distribute covers distributing the software with changes and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
-
-## Notices
-
-You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
-
-> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
-
-## Changes and New Works License
-
-The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose, other than distributing the software or making changes or new works based on the software.
 
 ## Patent License
 

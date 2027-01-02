@@ -406,7 +406,7 @@
   "help.license_name": "Licencja: {name}",
   "help.report": "Zgłoś problem",
   "help.shortcuts": "Skróty klawiszowe",
-  "help.summary": "Bezpłatnie do użytku niekomercyjnego. Sprzedaż programu i jego kodu jest zabroniona.",
+  "help.summary": "Bezpłatny, także do tworzenia programów komercyjnych. Przerabianie, publikowanie i sprzedaż programu są zabronione.",
   "help.system": "System: {system}",
   "history.before": "przed zmianą lub usunięciem",
   "history.content": "Treść usuniętego pliku",

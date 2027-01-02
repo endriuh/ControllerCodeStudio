@@ -164,6 +164,15 @@ pub fn command(name: &str) -> Option<&str> {
     })
 }
 
+/// The additional `idf.py` arguments without the Release build type. CMake adds `NDEBUG` to it, and this SDK starts the system inside
+/// `assert(…)`, so the program would be built without `app_main` and would stay silent. The optimization comes from `sdkconfig` anyway.
+/// The type is always given, because CMake remembers the previous one.
+pub fn idf_args(args: &str) -> String {
+    let mut args = args.to_owned();
+    crate::project::set_release_in_args(&mut args, false);
+    args
+}
+
 /// Sets the speed of the monitor in `sdkconfig`, because `idf.py` of this SDK has no option for it.
 pub fn set_monitor_baud(dir: &Path, baud: u32) -> std::io::Result<()> {
     let file = dir.join("sdkconfig");
@@ -274,6 +283,17 @@ mod tests {
         );
         assert_eq!(with_monitor_baud(&new, 115_200), new);
         assert_eq!(with_monitor_baud(text, 460_800), text);
+    }
+
+    #[test]
+    fn release_type_does_not_reach_cmake() {
+        for (args, want) in [
+            ("", "-DCMAKE_BUILD_TYPE=Debug"),
+            ("-DCMAKE_BUILD_TYPE=Release -v", "-DCMAKE_BUILD_TYPE=Debug -v"),
+            ("-D CMAKE_BUILD_TYPE=MinSizeRel", "-DCMAKE_BUILD_TYPE=Debug"),
+        ] {
+            assert_eq!(idf_args(args), want);
+        }
     }
 
     #[test]

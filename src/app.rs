@@ -1299,7 +1299,8 @@ impl App {
                 argv.extend(["-b".into(), project.flash_baud.to_string()]);
             }
         }
-        argv.extend(project.idf_args.split_whitespace().map(str::to_owned));
+        let args = if family == Family::Esp8266 { esp8266::idf_args(&project.idf_args) } else { project.idf_args.clone() };
+        argv.extend(args.split_whitespace().map(str::to_owned));
         for c in names {
             argv.push(c.into());
             if c == "monitor" && family == Family::Esp32 && monitor_baud > 0 {

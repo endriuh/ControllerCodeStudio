@@ -7170,6 +7170,11 @@ fn esp8266_builds(name: &str, kind: &str) {
     let line = db.lines().find(|l| l.contains("\"command\"") && l.contains("main/main.c")).unwrap();
     assert_eq!(line.split_whitespace().rfind(|w| w.starts_with("-O")), Some("-Os"), "{line}");
     assert!(db.contains("my-led.c"));
+    // With `NDEBUG` the SDK would lose the calls inside `assert`, and with them `app_main`.
+    assert!(!db.contains("NDEBUG"));
+    let map = read(dir.join(format!("build/{name}.map")));
+    let linked = map.split("Linker script and memory map").nth(1).unwrap();
+    assert!(linked.lines().any(|l| l.trim_end().ends_with(" app_main")), "app_main is not in the program");
 }
 
 #[test]

@@ -97,6 +97,28 @@ Building an AppImage for other Linux computers is described in [COMPILATION.md](
 2. **New project → ESP32**, **ESP8266** or **AVR** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
 3. **Run** (F5) – builds, flashes the program and opens the monitor. <br>Ctrl+] ends the monitor.
 
+## ESP32: ESP32, S2, S3, C2, C3, C5, C6, C61, H2, P4
+
+Programs for the ESP32 family use ESP-IDF, the official SDK from Espressif. <br>The program installs the chosen version by itself through EIM (several GB).
+Projects can be written in C or C++, from an empty project or from any ESP-IDF example.
+
+The list of chips comes from the installed ESP-IDF version. <br>The chip can be changed later with the **Chip** list on the toolbar.
+
+| Chips | Cores | Flash size in a new project | Debugger connection |
+|---|---|---|---|
+| ESP32 | Xtensa | 4 MB | JTAG probe or serial port |
+| ESP32-S2 | Xtensa | 4 MB | JTAG probe or serial port |
+| ESP32-S3 | Xtensa | 4 MB | built-in USB, JTAG probe or serial port |
+| ESP32-C3, C5, C6, C61, P4 | RISC-V | 4 MB | built-in USB, JTAG probe or serial port |
+| ESP32-H2 | RISC-V | 2 MB | built-in USB, JTAG probe or serial port |
+| ESP32-C2 | RISC-V | 2 MB | JTAG probe or serial port |
+
+- If the board has more flash, change its size in the **Partition table** window or in MenuConfig.
+- The code uses GPIO numbers. <br>Boards differ in their pins and the LED, so check them in the documentation of the board.
+- Only this family has all the functions of the program: the debugger, the register view and all the commands in the **Project** menu.
+- Arduino code has to be rewritten, because ESP-IDF does not contain the Arduino libraries.
+- Debugging through the serial port has limits described in [Features](#features). <br>The connection through JTAG has not been tested on real hardware yet.
+
 ## ESP8266: D1, D1 mini, NodeMCU
 
 Programs for the ESP8266 use ESP8266_RTOS_SDK from Espressif. <br>It is no longer developed, but it still works, and the program installs it by itself (about 500 MB).

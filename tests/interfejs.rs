@@ -2626,14 +2626,16 @@ fn eim_full_install() {
     wait(&mut h, "version list", 60, |h| h.state().releases.is_some());
     h.run_steps(3);
 
-    let target = root.join("versions");
+    // The proposed directory of a computer without ESP-IDF.
+    let target = idf::install_root();
+    assert!(target.ends_with(".espressif/esp32"));
     let install = |h: &mut H| {
         if h.state().dialog.is_none() {
             h.state_mut().idf_dialog();
         }
         h.run_steps(3);
         if let Some(Dialog::Idf(m)) = &mut h.state_mut().dialog {
-            m.root = target.display().to_string();
+            assert_eq!(m.root, target.display().to_string());
             m.targets = vec!["esp32".into()];
         }
         h.run_steps(3);
@@ -7379,6 +7381,7 @@ fn with_fake_avr(t: &Path) -> H {
     let root = t.join("avr");
     avr::installer(&root).unwrap();
     std::fs::write(root.join("ccs-install.json"), r#"{"status": "finished"}"#).unwrap();
+    std::fs::create_dir_all(root.join("tools/avr-gcc/7.3.0")).unwrap();
     let cfg = t.join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [root], "default_avr": root.join(avr::SDK)}).to_string()).unwrap();
@@ -7441,6 +7444,14 @@ fn avr_is_after_the_other_families() {
     wait(&mut h, "environment", 30, |h| !h.state().env_loading && !h.state().task_running());
     h.state_mut().dialog = None;
     h.state_mut().toasts.clear();
+
+    // The compiler with the headers of the chips is in the tree below the SDK.
+    h.run_steps(3);
+    let tops = ["⏵ avr-sdk", "⏵ avr-gcc"].map(|n| h.get_by_label(n).rect().top());
+    assert!(tops[0] < tops[1]);
+    h.get_by_label("⏵ avr-gcc").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("⏵ 7.3.0").is_some());
 
     // Commands of ESP chips are hidden, and a bootloader cannot do what a separate programmer can.
     for size in [controller_code_studio::ui::MIN_WINDOW_SIZE, [1400.0, 900.0]] {

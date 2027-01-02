@@ -149,13 +149,25 @@ pub fn is_idf(dir: &Path) -> bool {
     avr::is_sdk(dir) || dir.join("tools/idf.py").is_file() && dir.join("components").is_dir()
 }
 
-/// The default “espressif” directory that EIM installs into.
+/// The “espressif” directory. EIM always keeps its registry and the tools here, also when ESP-IDF is somewhere else.
 pub fn default_root() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from("C:\\Espressif")
     } else {
         dirs::home_dir().unwrap_or_default().join(".espressif")
     }
+}
+
+/// The directory proposed for a new ESP-IDF version. Versions installed directly in “espressif” stay there together with the next ones,
+/// because other programs may use them too.
+pub fn install_root() -> PathBuf {
+    install_root_in(&default_root())
+}
+
+fn install_root_in(espressif: &Path) -> PathBuf {
+    let own = espressif.join("esp32");
+    let old = |i: &Installation| i.family() == Family::Esp32 && i.path.starts_with(espressif) && !i.path.starts_with(&own);
+    if scan_root(espressif).iter().any(old) { espressif.to_owned() } else { own }
 }
 
 fn read_eim_json(root: &Path) -> Option<EimJson> {
@@ -220,7 +232,8 @@ pub fn scan_root(root: &Path) -> Vec<Installation> {
 pub fn discover(roots: &[PathBuf]) -> Vec<Installation> {
     let mut out: Vec<Installation> = vec![];
     let env_idf = std::env::var_os("IDF_PATH").map(PathBuf::from);
-    for root in [&default_root(), &avr::default_root()].into_iter().chain(roots).chain(env_idf.iter()) {
+    let main = default_root();
+    for root in [&main, &main.join("esp32"), &avr::default_root()].into_iter().chain(roots).chain(env_idf.iter()) {
         for i in scan_root(root) {
             if !out.iter().any(|o| o.path == i.path) {
                 out.push(i);
@@ -736,6 +749,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_installations_stay_in_their_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, own) = (t.path(), t.path().join("esp32"));
+        let add = |dir: &Path, sdk: &str| {
+            std::fs::create_dir_all(dir.join("components")).unwrap();
+            std::fs::create_dir_all(dir.join("tools")).unwrap();
+            std::fs::write(dir.join("tools/idf.py"), sdk).unwrap();
+        };
+        assert_eq!(install_root_in(root), own);
+        add(&own.join("v6.1/esp-idf"), "");
+        assert_eq!(install_root_in(root), own);
+        add(&root.join("v6.0/esp-idf"), "");
+        assert_eq!(install_root_in(root), root);
+    }
+
+    #[test]
     fn eim_progress_follows_log() {
         let mut p = EimProgress::default();
         let mut last = 0.0;
@@ -871,6 +900,7 @@ mod tests {
     fn install_root_is_checked() {
         let root = std::env::temp_dir();
         assert!(install_root_ok(&root.join("esp")));
+        assert!(install_root_ok(&root.join("esp/.espressif/esp32")));
         assert!(!install_root_ok(&root.join("my versions")));
         assert!(!install_root_ok(Path::new("~/esp")) && !install_root_ok(Path::new("")));
     }

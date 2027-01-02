@@ -295,6 +295,11 @@ pub fn is_sdk(dir: &Path) -> bool {
     dir.join(TOOL).is_file()
 }
 
+/// The folder with the compiler and its headers, next to the SDK.
+pub fn compiler_dir(sdk: &Path) -> Option<PathBuf> {
+    is_sdk(sdk).then(|| sdk.parent().map(|root| root.join("tools/avr-gcc"))).flatten().filter(|d| d.is_dir())
+}
+
 pub fn version(sdk: &Path) -> Option<String> {
     std::fs::read_to_string(sdk.join("version.txt")).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
 }

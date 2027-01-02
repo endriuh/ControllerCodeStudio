@@ -1163,10 +1163,17 @@ impl App {
                     Family::Esp8266 => "esp8266-rtos-sdk",
                     Family::Avr => "avr-sdk",
                 };
+                let gcc = idf.as_deref().and_then(avr::compiler_dir);
                 if let Some(idf) = idf
                     && self.tree_root(ui, &idf, sdk(&idf), 1, Some(false))
                 {
                     self.tree_dir(ui, &idf, 2, false);
+                }
+                // The headers of AVR chips are with the compiler and not in the SDK.
+                if let Some(gcc) = gcc
+                    && self.tree_root(ui, &gcc, "avr-gcc", 1, Some(false))
+                {
+                    self.tree_dir(ui, &gcc, 2, false);
                 }
                 let folder = dir.file_name().map_or(name, |n| n.to_string_lossy().into_owned());
                 if self.tree_root(ui, &dir, &folder, 1, Some(true)) {

@@ -243,7 +243,7 @@ impl Default for IdfManager {
 impl IdfManager {
     pub fn new(family: Family) -> Self {
         let root = match family {
-            Family::Esp32 => idf::default_root(),
+            Family::Esp32 => idf::install_root(),
             Family::Esp8266 => esp8266::default_root(),
             Family::Avr => avr::default_root(),
         };

@@ -205,8 +205,10 @@ on disk. Default installation location:
 
 | System | Directory |
 |---|---|
-| Linux, macOS | `~/.espressif` |
-| Windows | `C:\Espressif` |
+| Linux, macOS | `~/.espressif/esp32` |
+| Windows | `C:\Espressif\esp32` |
+
+If ESP-IDF is already installed directly in `~/.espressif` (`C:\Espressif`), the program stays with that directory. <br>The tools are always in `~/.espressif/tools`, because all versions of ESP-IDF share them.
 
 ### AI assistants
 
@@ -226,7 +228,7 @@ If the program is installed in an unusual place, enter its path in Settings → 
 ### ESP8266 (D1, D1 mini, NodeMCU)
 
 Open **Tools → ESP8266** and click **Install**. <br>The program downloads ESP8266_RTOS_SDK, its compiler, the Python packages and clangd, about 500 MB in total,
-to the `esp8266` directory inside the default location. <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
+to the `~/.espressif/esp8266` directory (`C:\Espressif\esp8266` on Windows). <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
 
 - Espressif provides this compiler only for x86-64 computers.
 - On Linux and macOS MenuConfig for the ESP8266 is compiled at the first start, which requires additional programs:

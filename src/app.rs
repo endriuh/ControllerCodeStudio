@@ -1475,7 +1475,9 @@ impl App {
         let Some(eim) = self.eim.clone() else { return };
         let argv = idf::eim_install(&eim, version, targets, root, self.settings.eim_do_not_track);
         self.start_task(TaskKind::Eim, &tr!("task.install_idf", version), argv, root_cwd());
-        if root != idf::default_root() && !self.settings.idf_roots.iter().any(|r| r == root) {
+        // These two are always searched.
+        let main = idf::default_root();
+        if root != main && root != main.join("esp32") && !self.settings.idf_roots.iter().any(|r| r == root) {
             self.settings.idf_roots.push(root.to_owned());
             self.save_settings();
         }

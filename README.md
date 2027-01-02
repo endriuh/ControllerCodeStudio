@@ -93,7 +93,12 @@ Building an AppImage for other Linux computers is described in [COMPILATION.md](
 
 ## Getting started
 
-1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>If EIM, the installer from Espressif, is missing, the program downloads it to `~/.eim`. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places, and for the ATmega and ATtiny chips **AVR**.
+1. Install the tools for your chips. <br>It is enough to do it once, and only for the families you use:
+   - **Tools → ESP32** – choose the ESP-IDF version and the chips, and click **Install**, or point to an `espressif` directory you already have. <br>Installations in `~/.espressif` are detected automatically. <br>If EIM, the installer from Espressif, is missing, the program downloads it to `~/.eim`.
+   - **Tools → ESP8266** (D1, D1 mini, NodeMCU) – click **Install**. <br>The program downloads ESP8266_RTOS_SDK with its compiler to `~/.espressif/esp8266` (about 500 MB). <br>On Linux and macOS MenuConfig needs a few [additional programs](INSTALL.md#esp8266-d1-d1-mini-nodemcu).
+   - **Tools → AVR** (ATmega, ATtiny, Arduino, Digispark) – click **Install**. <br>The program downloads the avr-gcc compiler and AVRDUDE to `~/.avr` (about 400 MB). <br>On Linux USB programmers, e.g. USBasp, and Digispark also need [permissions](INSTALL.md#avr-atmega-attiny-arduino).
+
+   With a project open, the same is in **File → Settings**, on the **ESP32**, **ESP8266** and **AVR** pages. <br>The directories on Windows are given in [INSTALL.md](INSTALL.md#after-installation).
 2. **New project → ESP32**, **ESP8266** or **AVR** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
 3. **Run** (F5) – builds, flashes the program and opens the monitor. <br>Ctrl+] ends the monitor.
 

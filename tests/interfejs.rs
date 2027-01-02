@@ -682,6 +682,67 @@ fn textual_rename_changes_whole_project() {
     assert_eq!(read(p.join("build/x.c")), "led_set(2);\n");
 }
 
+/// Queries lost together with clangd must not leave the windows waiting forever.
+#[cfg(unix)]
+#[test]
+fn queries_end_when_clangd_crashes() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    wait(&mut h, "environment", 20, |h| !h.state().env_loading);
+    // It never answers and ends when the file `stop` appears.
+    let (bin, stop) = (t.path().join("bin"), t.path().join("stop"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("clangd"), format!("#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.1; done\n", stop.display())).unwrap();
+    std::fs::set_permissions(bin.join("clangd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    h.state_mut().env = Some(Env { vars: vec![("PATH".into(), path)], idf: t.path().join("idf") });
+    h.state_mut().start_lsp();
+    assert!(h.state().lsp.is_some());
+    cursor_at(&mut h, "led_set(1)");
+    h.key_press(Key::F12);
+    h.run_steps(3);
+    assert!(!h.state().lookup.as_ref().unwrap().done);
+    h.key_press(Key::F2);
+    h.run_steps(2);
+    h.state_mut().rename.as_mut().unwrap().new = "led_write".into();
+    h.state_mut().compute_rename();
+    h.run_steps(3);
+    assert!(h.state().rename.as_ref().unwrap().busy);
+
+    std::fs::write(&stop, "").unwrap();
+    wait(&mut h, "end of clangd", 10, |h| h.state().lsp.is_none());
+    let r = h.state().rename.as_ref().unwrap();
+    assert!(!r.busy && r.error.is_some());
+    // The definition is then found in the text.
+    wait(&mut h, "definition", 10, |h| h.state().lookup.as_ref().unwrap().done);
+    assert!(h.state().doc().unwrap().path.ends_with("led.c"));
+}
+
+#[test]
+fn result_in_a_deleted_file_leaves_the_open_one() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("sample");
+    sample(&p);
+    let mut h = harness(&t.path().join("cfg"));
+    assert!(h.state_mut().open_project(&p));
+    cursor_at(&mut h, "led_set(1)");
+    h.state_mut().search.query = "led_set".into();
+    h.state_mut().run_search();
+    wait(&mut h, "results", 10, |h| !h.state().search.running);
+    let hit = h.state().search.results.iter().find(|l| l.path.ends_with("led.c")).unwrap().clone();
+    std::fs::remove_file(&hit.path).unwrap();
+    h.state_mut().goto_found(&hit);
+    h.run_steps(3);
+    let d = h.state().doc().unwrap();
+    assert!(d.path.ends_with("main.c") && !h.state().toasts.is_empty());
+    let range = egui::text_edit::TextEditState::load(&h.ctx, d.id).unwrap().cursor.char_range().unwrap();
+    assert!(range.is_empty(), "nothing gets selected in another file");
+}
+
 #[test]
 fn external_change_is_not_overwritten() {
     let t = tempfile::tempdir().unwrap();

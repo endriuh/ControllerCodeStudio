@@ -138,6 +138,8 @@ pub enum Msg {
     Symbol(u64, Vec<Location>, Vec<Location>),
     AllReferences(u64, (Vec<Location>, Vec<Location>, Vec<Location>)),
     TextRename(String, Vec<(PathBuf, Vec<Range<usize>>)>),
+    /// The new name, the changes determined by clangd and all files with the old name.
+    Renamed(String, Result<Vec<RenameEdit>, String>, Vec<PathBuf>),
     Git(crate::git_ui::Reply),
     /// The port and the result of resetting the board.
     Reset(String, Result<(), String>),
@@ -1078,7 +1080,8 @@ impl App {
     /// Opens a file with a search result and selects the found phrase in it.
     pub fn goto_found(&mut self, l: &Location) {
         self.goto(&l.path, l.line, l.col);
-        let Some(d) = self.docs.get_mut(self.active) else { return };
+        // The file may have been deleted since the search, and then another one stays active.
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.path == l.path) else { return };
         // The phrase or the text may have changed since the search.
         let line = d.text[d.cursor..].lines().next().unwrap_or("");
         if let Some(r) = symbols::find_text(line, &self.search.query, false, false).first().filter(|r| r.start == 0) {
@@ -1626,7 +1629,7 @@ impl App {
 
     fn stop_lsp(&mut self) {
         self.lsp = None;
-        self.pending.clear();
+        self.abandon_queries();
         self.diagnostics.clear();
         self.headers.clear();
         self.nested.clear();
@@ -1642,6 +1645,24 @@ impl App {
             d.fixes.clear();
             d.set_quick(vec![]);
             d.set_inactive(vec![]);
+        }
+    }
+
+    /// Queries that clangd will not answer any more must not keep the windows waiting.
+    fn abandon_queries(&mut self) {
+        let lost: Vec<_> = self.pending.drain().map(|(_, p)| p).collect();
+        if lost.iter().any(|p| matches!(p, Pending::Rename(_)))
+            && let Some(r) = self.rename.as_mut().filter(|r| r.busy)
+        {
+            r.busy = false;
+            r.error = Some(tr!("rename.start_failed").into());
+        }
+        let Some((id, name)) = self.lookup.as_ref().filter(|l| !l.done && self.project.is_some()).map(|l| (l.id, l.name.clone())) else { return };
+        if lost.iter().any(|p| matches!(p, Pending::Definition(l) | Pending::Declaration(l) if *l == id)) {
+            self.textual_lookup(id, name.clone());
+        }
+        if lost.iter().any(|p| matches!(p, Pending::AllReferences(l) if *l == id)) {
+            self.split_references(id, name, vec![]);
         }
     }
 
@@ -2645,19 +2666,12 @@ impl App {
                 let Some(r) = self.rename.as_ref().filter(|r| r.busy && r.new == new) else { return };
                 let old = r.old.clone();
                 let outcome = result.and_then(|v| self.semantic_edits(&v, &old));
-                let mut missed: Vec<_> =
-                    symbols::text_rename(&self.dir(), &old).into_iter().map(|f| f.0).collect();
-                if let Ok(edits) = &outcome {
-                    missed.retain(|p| !edits.iter().any(|e| e.path == *p));
-                }
-                if let Some(r) = &mut self.rename {
-                    r.busy = false;
-                    r.missed = missed;
-                    match outcome {
-                        Ok(p) => r.preview = Some(p),
-                        Err(e) => r.error = Some(e),
-                    }
-                }
+                let dir = self.dir();
+                // Searching the whole project would stop the window.
+                self.job(move || {
+                    let found = symbols::text_rename(&dir, &old).into_iter().map(|f| f.0).collect();
+                    Msg::Renamed(new, outcome, found)
+                });
             }
         }
     }
@@ -2710,7 +2724,7 @@ impl App {
         let mut ok = self.save_all();
         if ok && semantic {
             ok = self.open_file(&path)
-                && self.ask("textDocument/rename", byte, json!({"newName": new}), Pending::Rename(new.clone())).is_some();
+                && self.ask("textDocument/rename", byte, json!({"newName": new}), Pending::Rename(new)).is_some();
         } else if ok {
             let dir = self.dir();
             self.job(move || {
@@ -3258,6 +3272,19 @@ impl App {
                     l.extra = (defs, decls);
                     l.refs = Some(refs);
                     self.lookup_ready();
+                }
+            }
+            Msg::Renamed(new, outcome, mut found) => {
+                if let Some(r) = self.rename.as_mut().filter(|r| r.busy && r.new == new) {
+                    r.busy = false;
+                    match outcome {
+                        Ok(edits) => {
+                            found.retain(|p| !edits.iter().any(|e| e.path == *p));
+                            r.preview = Some(edits);
+                        }
+                        Err(e) => r.error = Some(e),
+                    }
+                    r.missed = found;
                 }
             }
             Msg::TextRename(old, hits) => {

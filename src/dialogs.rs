@@ -78,6 +78,8 @@ pub struct NewProject {
     pub board: usize,
     /// An index in [`avr::BOARDS`]; `None` for a chip without a board.
     pub avr_board: Option<usize>,
+    /// Shows the chip, the clock and the programmer of a board. Without a board they are always visible.
+    pub avr_advanced: bool,
     pub avr: avr::Options,
     pub filter: String,
     pub error: Option<String>,
@@ -94,6 +96,7 @@ impl NewProject {
             family,
             board: 0,
             avr_board: Some(0),
+            avr_advanced: false,
             avr: avr::BOARDS[0].options(),
             filter: String::new(),
             error: None,
@@ -499,15 +502,6 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: Box<NewProject>) -> Next {
         if n.family == Family::Avr {
             avr_board(ui, &mut n);
         }
-        idf_and_target(app, ui, &mut n.idf, &mut n.target, Some(n.family));
-        if let Some(chip) = avr::find_chip(&n.target) {
-            if n.avr_board.is_some_and(|b| avr::BOARDS[b].target != n.target) || !n.avr.programmer().suits(chip) {
-                // Another chip is not on this board any more.
-                n.avr_board = None;
-                n.avr = avr::Options::for_target(&n.target);
-            }
-            avr_options(ui, chip, &mut n.avr);
-        }
         if n.family == Family::Esp8266 {
             let l = ui.label(tr!("esp8266.board"));
             let shown = |b: &esp8266::Board| format!("{} · {} MB", b.name, b.flash_mb);
@@ -523,6 +517,20 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: Box<NewProject>) -> Next {
                 .labelled_by(l.id)
                 .on_hover_text(tr!("esp8266.board_hint"));
             ui.end_row();
+        }
+        sdk_row(app, ui, &mut n.idf, &mut n.target, Some(n.family));
+        if n.family != Family::Avr || avr_advanced(ui, &mut n) {
+            target_row(ui, n.idf.as_deref(), &mut n.target);
+        }
+        if let Some(chip) = avr::find_chip(&n.target) {
+            if n.avr_board.is_some_and(|b| avr::BOARDS[b].target != n.target) || !n.avr.programmer().suits(chip) {
+                // Another chip is not on this board any more.
+                n.avr_board = None;
+                n.avr = avr::Options::for_target(&n.target);
+            }
+            if n.avr_board.is_none() || n.avr_advanced {
+                avr_options(ui, chip, &mut n.avr);
+            }
         }
         ui.label(tr!("new_project.start"));
         ui.horizontal(|ui| {
@@ -652,6 +660,20 @@ fn avr_board(ui: &mut Ui, n: &mut NewProject) {
     }
 }
 
+/// A grid row with the option that shows the settings of the board; `true` when they are visible.
+fn avr_advanced(ui: &mut Ui, n: &mut NewProject) -> bool {
+    let Some(b) = n.avr_board else { return true };
+    ui.label("");
+    ui.checkbox(&mut n.avr_advanced, tr!("avr.advanced")).on_hover_text(tr!("avr.advanced_hint"));
+    ui.end_row();
+    if !n.avr_advanced {
+        // Hidden settings always fit the board, also after they were changed by hand.
+        n.target = avr::BOARDS[b].target.into();
+        n.avr = avr::BOARDS[b].options();
+    }
+    n.avr_advanced
+}
+
 /// Grid rows with the clock and the programmer.
 fn avr_options(ui: &mut Ui, chip: &avr::Chip, o: &mut avr::Options) {
     let l = ui.label(tr!("avr.clock"));
@@ -705,8 +727,8 @@ fn sdk_label(i: &idf::Installation) -> String {
     format!("{} {}", i.family().sdk_name(), i.name)
 }
 
-/// Grid rows with the choice of the SDK version and the chip. Without `family` the SDKs of all families are in the list.
-fn idf_and_target(app: &App, ui: &mut Ui, idf: &mut Option<PathBuf>, target: &mut String, family: Option<Family>) {
+/// A grid row with the choice of the SDK version. Without `family` the SDKs of all families are in the list.
+fn sdk_row(app: &App, ui: &mut Ui, idf: &mut Option<PathBuf>, target: &mut String, family: Option<Family>) {
     ui.label(family.map_or("SDK", Family::sdk_name));
     let label = |i: &idf::Installation| if family.is_some() { i.name.clone() } else { sdk_label(i) };
     let name = app.installs.iter().find(|i| Some(&i.path) == idf.as_ref()).map(label).unwrap_or_default();
@@ -716,19 +738,83 @@ fn idf_and_target(app: &App, ui: &mut Ui, idf: &mut Option<PathBuf>, target: &mu
         }
     });
     ui.end_row();
-    let path = idf.clone().unwrap_or_default();
     // A chip from another family cannot be built with this SDK.
-    if Family::of_target(target) != Family::of_sdk(&path) {
-        *target = Family::of_sdk(&path).target().into();
+    let family = Family::of_sdk(idf.as_deref().unwrap_or(Path::new("")));
+    if Family::of_target(target) != family {
+        *target = family.target().into();
     }
-    ui.label(tr!("common.chip"));
-    ComboBox::from_id_salt("target").selected_text(idf::target_label(target)).show_ui(ui, |ui| {
-        for (t, preview) in idf::targets(&path) {
-            let label = idf::target_label(&t) + if preview { tr!("common.preview") } else { "" };
-            ui.selectable_value(target, t, label);
-        }
-    });
+}
+
+/// A grid row with the choice of the chip.
+fn target_row(ui: &mut Ui, idf: Option<&Path>, target: &mut String) {
+    let l = ui.label(tr!("common.chip"));
+    let combo = ComboBox::from_id_salt("target");
+    let (list, chosen) = chip_combo(ui, combo, target, || idf::targets(idf.unwrap_or(Path::new(""))));
+    list.labelled_by(l.id);
+    if let Some(t) = chosen {
+        *target = t;
+    }
     ui.end_row();
+}
+
+/// The list of chips with a search field; returns the chosen one. `targets` is called only when the list is open.
+pub(crate) fn chip_combo(ui: &mut Ui, combo: ComboBox, current: &str, targets: impl FnOnce() -> Vec<(String, bool)>) -> (egui::Response, Option<String>) {
+    let filter_id = ui.make_persistent_id("chip-filter");
+    let out = combo
+        .selected_text(idf::target_label(current))
+        .height(340.0)
+        // A click in the search field must not close the list.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let mut targets = targets();
+            let mut enter = false;
+            let searched = targets.len() > 1;
+            if searched {
+                // The text is forgotten when the list closes.
+                let last = ui.data(|d| d.get_temp::<String>(filter_id));
+                let opened = last.is_none();
+                let mut filter = last.unwrap_or_default();
+                ui.set_width(170.0);
+                let example = if avr::is_target(current) { "328p" } else { "s3" };
+                let r = text_field(ui, TextEdit::singleline(&mut filter).hint_text(tr!("chips.search", example = example)).desired_width(f32::INFINITY));
+                if opened {
+                    r.request_focus();
+                }
+                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !filter.trim().is_empty();
+                targets.retain(|(t, _)| chip_matches(t, &filter));
+                ui.data_mut(|d| d.insert_temp(filter_id, filter));
+            }
+            let mut chosen = None;
+            let rows = |ui: &mut Ui| {
+                if targets.is_empty() {
+                    ui.weak(tr!("chips.none"));
+                }
+                for (i, (t, preview)) in targets.into_iter().enumerate() {
+                    let label = idf::target_label(&t) + if preview { tr!("common.preview") } else { "" };
+                    if ui.selectable_label(t == current, label).clicked() || enter && i == 0 {
+                        chosen = Some(t);
+                    }
+                }
+            };
+            if searched {
+                ScrollArea::vertical().max_height(280.0).auto_shrink([false, true]).show(ui, rows);
+            } else {
+                rows(ui);
+            }
+            if chosen.is_some() {
+                ui.close();
+            }
+            chosen
+        });
+    if out.inner.is_none() {
+        ui.data_mut(|d| d.remove::<String>(filter_id));
+    }
+    (out.response, out.inner.flatten().filter(|t| t != current))
+}
+
+/// Whether the name of the chip has all the typed words, e.g. “mega 328” or “ESP32-S3”.
+fn chip_matches(target: &str, filter: &str) -> bool {
+    filter.to_lowercase().replace('-', "").split_whitespace().all(|w| target.contains(w))
 }
 
 fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
@@ -772,7 +858,8 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
                 }
             });
             ui.end_row();
-            idf_and_target(app, ui, &mut n.idf, &mut n.target, None);
+            sdk_row(app, ui, &mut n.idf, &mut n.target, None);
+            target_row(ui, n.idf.as_deref(), &mut n.target);
         });
     });
     // A typed path is checked only after leaving the field.

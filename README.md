@@ -125,7 +125,7 @@ A project can be moved between the families with the **Chip** list on the toolba
 Programs for AVR chips use the avr-gcc compiler with the avr-libc library and AVRDUDE for flashing. <br>The program installs them by itself (about 400 MB).
 
 The new project window has a list of boards, which sets the chip, its clock and the way of flashing. <br>For a chip without a board, e.g. ATmega328P, ATmega8A or ATtiny85,
-choose the last item of the list and the **Programmer** you have.
+choose the last item of the list, the **Chip** and the **Programmer** you have. <br>With a board these settings are under **Advanced**. <br>The list of chips has a search field, e.g. type `328p` and press Enter.
 
 | Programmer | When |
 |---|---|

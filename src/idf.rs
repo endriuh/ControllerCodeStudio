@@ -57,7 +57,7 @@ impl Family {
     pub fn sdk_name(self) -> &'static str {
         match self {
             Self::Esp32 => "ESP-IDF",
-            Self::Esp8266 => esp8266::SDK,
+            Self::Esp8266 => "ESP8266 SDK",
             Self::Avr => "AVR SDK",
         }
     }

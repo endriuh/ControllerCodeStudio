@@ -939,20 +939,16 @@ impl App {
             ui.label(tr!("toolbar.chip"));
             let mut chosen = None;
             ui.add_enabled_ui(free, |ui| {
-                ComboBox::from_id_salt("chip").width(0.0).selected_text(idf::target_label(&p.target)).show_ui(ui, |ui| {
+                let combo = ComboBox::from_id_salt("chip").width(0.0);
+                chosen = dialogs::chip_combo(ui, combo, &p.target, || {
                     // The chips are read from a file of the SDK, so only when the list is open.
                     let mut targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
                     // The other family is at the end, if its SDK is installed.
                     for f in Family::ALL.into_iter().filter(|f| *f != p.family() && f.compatible(p.family())) {
                         targets.extend(self.default_installation(f).map(|i| idf::targets(&i.path)).unwrap_or_default());
                     }
-                    for (t, preview) in targets {
-                        let label = idf::target_label(&t) + if preview { tr!("common.preview") } else { "" };
-                        if ui.selectable_label(t == p.target, label).clicked() && t != p.target {
-                            chosen = Some(t);
-                        }
-                    }
-                });
+                    targets
+                }).1;
             });
             if let Some(t) = chosen {
                 if p.dir().join("sdkconfig").exists() {

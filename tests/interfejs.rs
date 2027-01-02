@@ -750,6 +750,33 @@ fn new_project_menu_opens_dialog() {
     assert!(matches!(h.state().dialog, Some(controller_code_studio::dialogs::Dialog::NewProject(_))));
 }
 
+/// The list of ESP32 chips has a search field too.
+#[test]
+fn esp32_chips_can_be_searched() {
+    use controller_code_studio::{dialogs::Dialog, idf::Installation};
+    let t = tempfile::tempdir().unwrap();
+    let mut h = harness(&t.path().join("cfg"));
+    h.run_steps(5);
+    // An empty folder has the built-in list of chips.
+    let sdk = t.path().join("esp-idf");
+    std::fs::create_dir_all(&sdk).unwrap();
+    h.state_mut().installs = vec![Installation { name: "v5.5".into(), path: sdk, activation: None, tools_path: None, status: Default::default() }];
+    h.state_mut().new_project(Family::Esp32);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Chip").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("ESP32-C3").is_some() && h.query_by_label("ESP32-P4").is_some());
+    shot(&mut h, "esp32-chips");
+    h.event(egui::Event::Text("esp32-s".into()));
+    h.run_steps(4);
+    shot(&mut h, "esp32-chip-search");
+    assert!(h.query_by_label("ESP32-S2").is_some() && h.query_by_label("ESP32-C3").is_none());
+    h.get_by_label("ESP32-S3").click();
+    h.run_steps(4);
+    assert!(matches!(&h.state().dialog, Some(Dialog::NewProject(n)) if n.target == "esp32s3"));
+    assert!(h.query_by_label("ESP32-S2").is_none(), "the list is closed");
+}
+
 /// Without other projects the “Recent projects” menu is inactive instead of opening an empty panel.
 #[test]
 fn recent_projects_menu_needs_other_projects() {
@@ -7152,6 +7179,9 @@ fn esp8266_is_next_to_esp32() {
             h.run_steps(3);
         }
         shot(&mut h, &format!("esp8266-new-{name}"));
+        // The board is above the SDK, like in AVR projects.
+        let top = |h: &H, label: &str| h.query_all_by_label(label).next().unwrap().rect().top();
+        assert!(top(&h, "Board") < top(&h, "ESP8266 SDK"));
         h.get_by_label("Create project").click();
         h.run_steps(3);
         let p = h.state().project.clone().unwrap();
@@ -7435,6 +7465,25 @@ fn avr_is_after_the_other_families() {
 
     new_avr_project(&mut h, t.path(), "uno", "Empty C project", "Arduino Uno");
     shot(&mut h, "avr-new-uno");
+    // The settings of a board are hidden, and after hiding them again they fit the board.
+    let chosen = |h: &H| match &h.state().dialog {
+        Some(Dialog::NewProject(n)) => (n.avr_board, n.target.clone(), n.avr.programmer.clone(), n.avr.clock),
+        _ => panic!("no window"),
+    };
+    let uno = chosen(&h);
+    assert!(h.query_by_label("Clock").is_none() && h.query_all_by_label("Programmer").next().is_none() && h.query_all_by_label("Chip").next().is_none());
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    shot(&mut h, "avr-new-advanced");
+    assert!(h.query_all_by_label("Programmer").next().is_some() && h.query_all_by_label("Chip").next().is_some());
+    if let Some(Dialog::NewProject(n)) = &mut h.state_mut().dialog {
+        n.avr.clock = 1_000_000;
+    }
+    h.run_steps(2);
+    assert_eq!(chosen(&h).3, 1_000_000);
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    assert_eq!(chosen(&h), uno);
     h.get_by_label("Create project").click();
     h.run_steps(3);
     let p = h.state().project.clone().unwrap();
@@ -7526,6 +7575,30 @@ fn avr_is_after_the_other_families() {
     if let Some(Dialog::NewProject(n)) = &h.state().dialog {
         assert_eq!((n.avr.programmer.as_str(), n.avr.clock), ("usbasp", 1_000_000));
     }
+    // The long list of chips has a search field, which has the focus from the start.
+    assert!(h.query_by_label("Advanced").is_none());
+    let search = |h: &mut H, text: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Chip").click();
+        h.run_steps(4);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(4);
+    };
+    search(&mut h, "Tiny 85");
+    shot(&mut h, "avr-chip-search");
+    assert!(h.query_by_label("ATtiny85").is_some() && h.query_by_label("ATmega8").is_none());
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(chosen(&h).1, "attiny85");
+    assert!(h.query_by_label("ATtiny85").is_none(), "the list is closed");
+    search(&mut h, "xyz");
+    assert!(h.query_by_label("There is no such chip").is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    // The earlier text is forgotten.
+    search(&mut h, "644p");
+    h.get_by_label("ATmega644PA").click();
+    h.run_steps(4);
+    assert_eq!(chosen(&h).1, "atmega644pa");
     h.state_mut().dialog = None;
     h.state_mut().settings_dialog();
     h.run_steps(4);

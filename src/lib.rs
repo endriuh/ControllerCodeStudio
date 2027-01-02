@@ -44,6 +44,7 @@ pub mod project;
 pub mod recent;
 pub mod registers;
 pub mod rename_project;
+pub mod rollback_ui;
 pub mod settings;
 mod settings_pages;
 pub mod shortcuts;

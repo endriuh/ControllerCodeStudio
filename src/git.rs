@@ -612,11 +612,11 @@ pub fn resume(root: &Path, operation: &str) -> Result<(), String> {
     run(root, &[operation, "--continue"]).map(drop)
 }
 
-/// Restores the files under `path` from the last commit and deletes the new ones listed in `delete`. Other new files stay on disk, only
+/// Restores the `selected` files from the last commit and deletes the new ones listed also in `delete`. Other new files stay on disk, only
 /// outside Git. Every file is given to `keep` before its content is lost.
-pub fn rollback(root: &Path, path: &Path, delete: &BTreeSet<String>, keep: impl Fn(&Path)) -> Result<(), String> {
+pub fn rollback(root: &Path, selected: &BTreeSet<String>, delete: &BTreeSet<String>, keep: impl Fn(&Path)) -> Result<(), String> {
     let deleted = |c: &Change| c.removable() && delete.contains(&c.path);
-    let files: Vec<_> = changes(root)?.into_iter().filter(|c| covers(root, path, c) && (!c.untracked() || deleted(c))).collect();
+    let files: Vec<_> = changes(root)?.into_iter().filter(|c| selected.contains(&c.path) && (!c.untracked() || deleted(c))).collect();
     if files.is_empty() {
         return Err(tr!("git.no_changes").into());
     }
@@ -1046,11 +1046,15 @@ mod tests {
         write(&root, "outside", "1\n");
         add(&root, &root.join("fresh")).unwrap();
         assert_eq!(revision(&root, &root.join("a")).unwrap(), "1\n");
-        rollback(&root, &root, &set(&[]), |_| ()).unwrap();
+        // A file that is not selected keeps its changes.
+        rollback(&root, &set(&["b"]), &set(&[]), |_| ()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "2\n");
+        let every = set(&["a", "b", "fresh", "outside"]);
+        rollback(&root, &every, &set(&[]), |_| ()).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "1\n");
         assert!(root.join("b").exists());
         assert_eq!(state_of(&root), [("fresh".to_owned(), '?'), ("outside".into(), '?')]);
-        assert!(rollback(&root, &root, &set(&[]), |_| ()).is_err());
+        assert!(rollback(&root, &every, &set(&[]), |_| ()).is_err());
 
         // A new component: its folder disappears together with the files, also with an empty subfolder.
         for f in ["components/led/led.c", "components/led/include/led.h", "x.ccsproj", "sdkconfig"] {
@@ -1063,13 +1067,14 @@ mod tests {
         add(&root, &root.join("components/led/led.c")).unwrap();
         let all: BTreeSet<String> = changes(&root).unwrap().into_iter().map(|c| c.path).collect();
         let kept = std::cell::RefCell::new(vec![]);
-        rollback(&root, &root.join("components"), &all, |f| kept.borrow_mut().push(relative(&root, f))).unwrap();
+        let led = set(&["components/led/led.c", "components/led/include/led.h"]);
+        rollback(&root, &led, &all, |f| kept.borrow_mut().push(relative(&root, f))).unwrap();
         assert!(!root.join("components").exists() && root.join("fresh").exists());
         assert_eq!(kept.borrow().len(), 2);
-        rollback(&root, &root, &all, |_| ()).unwrap();
+        rollback(&root, &all, &all, |_| ()).unwrap();
         assert!(!root.join("fresh").exists() && !root.join("outside").exists());
         assert!(root.join("nested/.git").exists() && root.join("x.ccsproj").exists() && root.join("sdkconfig").exists());
-        assert!(rollback(&root, &root, &all, |_| ()).is_err());
+        assert!(rollback(&root, &all, &all, |_| ()).is_err());
     }
 
     #[test]
@@ -1121,7 +1126,7 @@ mod tests {
         stash(&root, "stashed", false).unwrap();
         assert!(info(&root).unwrap().stashes[0].contains("stashed"));
         unstash(&root, "pop", 0).unwrap();
-        rollback(&root, &root.join("a"), &set(&[]), |_| ()).unwrap();
+        rollback(&root, &set(&["a"]), &set(&[]), |_| ()).unwrap();
         apply_patch(&root, &patch).unwrap();
         commit(&root, "2", &set(&["a"]), &Default::default()).unwrap();
         new_tag(&root, "v1", "note", "HEAD~1").unwrap();

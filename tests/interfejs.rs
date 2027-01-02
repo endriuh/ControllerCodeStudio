@@ -5343,6 +5343,7 @@ fn git_changes_and_conflicts_in_editor() {
 #[test]
 fn git_menus_work_for_files() {
     use controller_code_studio::{git, git_ui::Act};
+    use egui_kittest::kittest::NodeT;
     let t = tempfile::tempdir().unwrap();
     let (p, _) = git_project(t.path());
     let mut h = harness(&t.path().join("cfg"));
@@ -5374,6 +5375,7 @@ fn git_menus_work_for_files() {
 
     let main = p.join("main/main.c");
     std::fs::write(&main, "broken\n").unwrap();
+    std::fs::write(p.join("main/led.c"), "other\n").unwrap();
     h.get_all_by_label_contains("main.c").next().unwrap().click_secondary();
     h.run_steps(3);
     h.get_all_by_label_contains("Git").last().unwrap().hover();
@@ -5381,11 +5383,25 @@ fn git_menus_work_for_files() {
     shot(&mut h, "git-file-menu");
     h.get_by_label_contains("Rollback…").click();
     h.run_steps(3);
-    git_wait(&mut h, "rollback window", 6, |h| h.query_by_label("main/main.c: Modified file").is_some());
+    git_wait(&mut h, "rollback window", 6, |h| h.query_by_label("main/main.c").is_some());
     shot(&mut h, "git-rollback");
+    // Only the file the command was called for is selected, although all the changes are listed.
+    let on = |h: &H, name: &str| h.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(on(&h, "main/main.c") && !on(&h, "main/led.c") && h.query_by_label("Modified: 1").is_some());
+    button(&mut h, "Collapse all");
+    assert!(h.query_by_label("main/main.c").is_none());
+    button(&mut h, "Expand all");
+    button(&mut h, "Group by folder");
+    shot(&mut h, "git-rollback-flat");
+    button(&mut h, "Group by folder");
+    button(&mut h, "Show Diff");
+    git_wait(&mut h, "differences in the rollback window", 6, |h| h.query_by_label_contains("Differences: ").is_some());
+    shot(&mut h, "git-rollback-diff");
+    button(&mut h, "Show Diff");
     button(&mut h, "Rollback");
     git_idle(&mut h, "rolling back the changes");
-    assert!(read(&main) == MAIN && h.state().dialog.is_none());
+    assert!(read(&main) == MAIN && read(p.join("main/led.c")) == "other\n" && h.state().dialog.is_none());
+    git::rollback(&p, &["main/led.c".to_owned()].into(), &Default::default(), |_| ()).unwrap();
 
     // A new component that is not in any commit: its files and folders disappear, and so do the open tabs.
     let led = p.join("components/led");
@@ -5396,7 +5412,7 @@ fn git_menus_work_for_files() {
     h.state_mut().open_file(&led.join("led.c"));
     h.run_steps(3);
     h.state_mut().git(Act::Rollback, &p);
-    let listed = |h: &H| h.query_by_label_contains("components/led/led.c: ").is_some();
+    let listed = |h: &H| h.query_by_label("components/led/led.c").is_some();
     git_wait(&mut h, "new files in the rollback window", 6, listed);
     shot(&mut h, "git-rollback-new");
     h.get_by_label("Also delete new files").click();

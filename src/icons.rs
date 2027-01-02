@@ -93,6 +93,8 @@ impl Icon {
     pub const OVERRIDE: Self = mark!("override", "");
     pub const FOLD: Self = mark!("fold", "");
     pub const UNFOLD: Self = mark!("unfold", "");
+    /// Grouping files by folder.
+    pub const GROUP: Self = mark!("group", "");
     pub const TYPE: Self = mark!("type", "");
     pub const ENUM: Self = mark!("enum", "");
     pub const VARIABLE: Self = mark!("variable", "");

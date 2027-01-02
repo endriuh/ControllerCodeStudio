@@ -67,7 +67,7 @@ pub struct Preview {
 }
 
 impl Preview {
-    fn new(file: String) -> Self {
+    pub fn new(file: String) -> Self {
         Self { file, asked: false, diff: None }
     }
 
@@ -146,6 +146,7 @@ pub fn window_size(ui: &Ui, kind: &Kind, info: Option<&Info>) -> Option<Vec2> {
     let wanted = match (kind, info?) {
         (Kind::Commit(form), i) if can_commit(form, i) => vec2(1240.0, 980.0),
         (Kind::Push(_), i) if can_push(i) => vec2(860.0, 540.0),
+        (Kind::Rollback(form), i) => form.size(i)?,
         _ => return None,
     };
     // The frame of the window takes 20 points on every side.
@@ -215,14 +216,14 @@ fn button_height(ui: &Ui) -> f32 {
 }
 
 /// The bottom row of a window. The buttons are added from the right, so the first one is in the corner.
-fn bottom_row<T>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> T) -> T {
+pub(crate) fn bottom_row<T>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> T) -> T {
     ui.add_space(10.0);
     let row = vec2(ui.available_width(), button_height(ui));
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), add).inner
 }
 
 /// The place for the parts: all that remains above the buttons and the error.
-fn room(ui: &mut Ui, busy: bool, error: bool) -> Rect {
+pub(crate) fn room(ui: &mut Ui, busy: bool, error: bool) -> Rect {
     let below = button_height(ui) + 16.0 + if busy { 30.0 } else if error { 90.0 } else { 0.0 };
     ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - below).max(0.0)), Sense::hover()).0
 }
@@ -235,7 +236,7 @@ fn heading(ui: &mut Ui, text: &str) {
     });
 }
 
-fn folder_of(path: &str) -> &str {
+pub(crate) fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
@@ -246,6 +247,72 @@ fn fold_buttons(ui: &mut Ui, closed: &mut BTreeSet<String>, changes: &[Change]) 
     }
     if ui.add(Icon::UNFOLD.only()).on_hover_text(tr!("git.expand_all")).clicked() {
         closed.clear();
+    }
+}
+
+/// The check box of a group of files.
+pub(crate) fn folder_check(ui: &mut Ui, files: &[&Change], selected: &mut BTreeSet<String>, name: &str) {
+    let count = files.iter().filter(|c| selected.contains(&c.path)).count();
+    let mut all = count == files.len() && count > 0;
+    let r = ui.add(Checkbox::without_text(&mut all).indeterminate(count > 0 && count < files.len()));
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, all, name));
+    if r.clicked() {
+        for c in files {
+            if all {
+                selected.insert(c.path.clone());
+            } else {
+                selected.remove(&c.path);
+            }
+        }
+    }
+}
+
+pub(crate) fn file_check(ui: &mut Ui, c: &Change, selected: &mut BTreeSet<String>) {
+    let mut on = selected.contains(&c.path);
+    let r = ui.checkbox(&mut on, "");
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &c.path));
+    if r.clicked() {
+        if on {
+            selected.insert(c.path.clone());
+        } else {
+            selected.remove(&c.path);
+        }
+    }
+}
+
+/// The name of a file in the color of its state, `folder` also with its folder. Returns whether it was clicked.
+pub(crate) fn file_button(ui: &mut Ui, c: &Change, on: bool, folder: bool) -> bool {
+    let name = c.path.rsplit('/').next().unwrap_or_default();
+    let hint = git_ui::change_hint(c.letter());
+    let text = RichText::new(name).color(git_ui::change_color(ui, c.letter(), on));
+    let dir = RichText::new(if folder { folder_of(&c.path) } else { "" }).weak();
+    // The empty space on the right keeps the name on the left.
+    let b = if folder {
+        Button::selectable(on, (Icon::file(name).atom(), text, dir, Atom::grow()))
+    } else {
+        Button::selectable(on, (Icon::file(name).atom(), text, Atom::grow()))
+    };
+    let r = ui.add(b.truncate().min_size(vec2(ui.available_width(), 0.0))).on_hover_text(format!("{}\n{hint}", c.path));
+    // A screen reader cannot tell the color.
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, format!("{name}: {hint}")));
+    r.clicked()
+}
+
+/// The number of files in every state.
+pub(crate) fn counts<'a>(ui: &mut Ui, changes: impl Iterator<Item = &'a Change> + Clone) {
+    for letter in ['M', 'A', '?', 'D', '!'] {
+        let count = changes.clone().filter(|c| c.letter() == letter).count();
+        if count > 0 {
+            let text = match letter {
+                'M' => tr!("git.count_modified", count),
+                'A' => tr!("git.count_added", count),
+                '?' => tr!("git.count_new", count),
+                'D' => tr!("git.count_deleted", count),
+                _ => tr!("git.count_conflicts", count),
+            };
+            ui.colored_label(git_ui::change_color(ui, letter, false), text).on_hover_text(git_ui::change_hint(letter));
+            ui.add_space(6.0);
+        }
     }
 }
 
@@ -284,19 +351,7 @@ pub(crate) fn file_tree(
                     let mut turn = ui.add(arrow.only().frame(false)).clicked();
                     let name = if dir.is_empty() { root.to_owned() } else { root.join(dir) }.display().to_string();
                     if let Some(selected) = &mut selected {
-                        let count = files.iter().filter(|c| selected.contains(&c.path)).count();
-                        let mut all = count == files.len();
-                        let r = ui.add(Checkbox::without_text(&mut all).indeterminate(count > 0 && count < files.len()));
-                        r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, all, &name));
-                        if r.clicked() {
-                            for c in files {
-                                if all {
-                                    selected.insert(c.path.clone());
-                                } else {
-                                    selected.remove(&c.path);
-                                }
-                            }
-                        }
+                        folder_check(ui, files, selected, &name);
                     }
                     let count = RichText::new(files.len().to_string()).weak();
                     turn |= ui.add(Button::new((Icon::FOLDER.atom(), name.as_str(), count)).frame(false).truncate()).clicked();
@@ -307,27 +362,9 @@ pub(crate) fn file_tree(
                 Line::File(c) => {
                     ui.add_space(24.0);
                     if let Some(selected) = &mut selected {
-                        let mut on = selected.contains(&c.path);
-                        let r = ui.checkbox(&mut on, "");
-                        r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &c.path));
-                        if r.clicked() {
-                            if on {
-                                selected.insert(c.path.clone());
-                            } else {
-                                selected.remove(&c.path);
-                            }
-                        }
+                        file_check(ui, c, selected);
                     }
-                    let name = c.path.rsplit('/').next().unwrap_or_default();
-                    let on = shown == Some(c.path.as_str());
-                    let hint = git_ui::change_hint(c.letter());
-                    let text = RichText::new(name).color(git_ui::change_color(ui, c.letter(), on));
-                    // The empty space on the right keeps the name on the left.
-                    let b = Button::selectable(on, (Icon::file(name).atom(), text, Atom::grow())).truncate();
-                    let r = ui.add(b.min_size(vec2(ui.available_width(), 0.0))).on_hover_text(format!("{}\n{hint}", c.path));
-                    // A screen reader cannot tell the color.
-                    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, format!("{name}: {hint}")));
-                    if r.clicked() {
+                    if file_button(ui, c, shown == Some(c.path.as_str()), false) {
                         clicked = Some(c.path.clone());
                     }
                 }
@@ -338,6 +375,18 @@ pub(crate) fn file_tree(
 }
 
 // ------------------------------------------------------------ Commit
+
+/// Requests the differences of the chosen file, unless this has already been done.
+pub(crate) fn ask(app: &App, root: &Path, preview: &mut Option<Preview>) {
+    let Some(p) = preview.as_mut().filter(|p| !p.asked) else { return };
+    p.asked = true;
+    let (root, file) = (root.to_owned(), p.file.clone());
+    app.job(move || {
+        let path = root.join(&file);
+        let diff = git::sides(&root, &path).map(|(old, new)| Box::new(Diff::new(old, new, Lang::from_path(&path))));
+        Msg::Git(Reply::Preview { root, file, diff })
+    });
+}
 
 pub fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: bool, focus: bool) -> bool {
     let Window { root, path, kind: Kind::Commit(form), error, focus: next_focus, .. } = w else { return false };
@@ -361,15 +410,7 @@ pub fn commit_body(app: &mut App, ui: &mut Ui, w: &mut Window, i: &Info, busy: b
         let file = i.changes.iter().find(first).or_else(|| i.changes.iter().find(|c| form.selected.contains(&c.path))).or(i.changes.first());
         form.preview = file.map(|c| Preview::new(c.path.clone()));
     }
-    if let Some(p) = form.preview.as_mut().filter(|p| !p.asked) {
-        p.asked = true;
-        let (root, file) = (root.clone(), p.file.clone());
-        app.job(move || {
-            let path = root.join(&file);
-            let diff = git::sides(&root, &path).map(|(old, new)| Box::new(Diff::new(old, new, Lang::from_path(&path))));
-            Msg::Git(Reply::Preview { root, file, diff })
-        });
-    }
+    ask(app, root, &mut form.preview);
 
     let mut keep = true;
     let area = room(ui, busy, error.is_some());
@@ -460,21 +501,8 @@ fn files_part(app: &mut App, ui: &mut Ui, root: &Path, form: &mut CommitForm, i:
             let branch = if i.branch.is_empty() { tr!("git.detached") } else { &i.branch };
             let color = ui.visuals().text_color();
             Icon::BRANCH.label(ui, color, branch).on_hover_text(root.display().to_string());
-            let count = |letter| i.changes.iter().filter(|c| c.letter() == letter).count();
-            for letter in ['M', 'A', '?', 'D', '!'] {
-                let count = count(letter);
-                if count > 0 {
-                    let text = match letter {
-                        'M' => tr!("git.count_modified", count),
-                        'A' => tr!("git.count_added", count),
-                        '?' => tr!("git.count_new", count),
-                        'D' => tr!("git.count_deleted", count),
-                        _ => tr!("git.count_conflicts", count),
-                    };
-                    ui.add_space(6.0);
-                    ui.colored_label(git_ui::change_color(ui, letter, false), text).on_hover_text(git_ui::change_hint(letter));
-                }
-            }
+            ui.add_space(6.0);
+            counts(ui, i.changes.iter());
         });
     });
     let Some(file) = rollback else { return true };
@@ -565,7 +593,12 @@ fn diff_part(app: &mut App, ui: &mut Ui, form: &mut CommitForm, i: &Info) {
     if !open {
         return;
     }
-    match form.preview.as_mut() {
+    preview_part(app, ui, &mut form.preview, i);
+}
+
+/// The differences of the chosen file.
+pub(crate) fn preview_part(app: &mut App, ui: &mut Ui, preview: &mut Option<Preview>, i: &Info) {
+    match preview {
         None => _ = ui.weak(tr!("git.pick_file")),
         Some(Preview { diff: None, .. }) => _ = ui.spinner(),
         Some(Preview { diff: Some(Err(e)), .. }) => _ = ui.weak(e.as_str()),

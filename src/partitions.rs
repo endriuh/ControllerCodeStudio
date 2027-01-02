@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::size::bytes;
 use crate::text_menu::text_field;
 use egui::{Color32, ComboBox, Grid, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The file name ESP-IDF suggests for a custom table.
 const FILE: &str = "partitions.csv";
@@ -164,6 +164,37 @@ impl Config {
     /// The first byte after the table.
     fn first(&self) -> u64 {
         self.table_offset + TABLE_SIZE
+    }
+}
+
+/// Where the files of a project go in flash according to its configuration, also before the first build.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Places {
+    pub bootloader: Option<u64>,
+    pub table: Option<u64>,
+    /// The partition from which the program starts when the board has no data about updates.
+    pub app: Option<u64>,
+}
+
+impl Places {
+    /// `sdk` is needed for the ready-made tables.
+    pub(crate) fn read(project: &Path, sdk: Option<&Path>) -> Self {
+        let Ok(sdkconfig) = std::fs::read_to_string(project.join("sdkconfig")) else { return Self::default() };
+        let config = Config::parse(&sdkconfig);
+        let file = if option(&sdkconfig, "PARTITION_TABLE_CUSTOM") == Some("y") {
+            option(&sdkconfig, "PARTITION_TABLE_CUSTOM_FILENAME").map(|f| project.join(f))
+        } else {
+            sdk.zip(option(&sdkconfig, "PARTITION_TABLE_FILENAME")).map(|(sdk, f)| sdk.join("components/partition_table").join(f))
+        };
+        let table = file.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Table::parse(&t));
+        let app = table.and_then(|t| {
+            let places = check(&t.rows, &config, None).places;
+            let programs = t.rows.iter().zip(places).filter(|(r, _)| type_number(&r.fields[TYPE]) == Some(APP));
+            // The factory program has the lowest number, then come the places for updates.
+            let first = programs.filter_map(|(r, place)| Some((subtype_number(APP, &r.fields[SUBTYPE])?, place?.0))).min()?;
+            Some(first.1)
+        });
+        Self { bootloader: config.bootloader, table: Some(config.table_offset), app }
     }
 }
 
@@ -821,6 +852,28 @@ mod tests {
         let c = checked("nvs,data,nvs,,0x6000\nphy_init,data,phy,,0x1000\nfactory,app,factory,,1M\nremaining,data,fat,,-0x200000\n");
         assert_eq!(c.places, [Some((0x9000, 0x6000)), Some((0xF000, 0x1000)), Some((0x10000, 0x10_0000)), Some((0x11_0000, 0xF_0000))]);
         assert!(c.problems.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn configuration_says_where_files_go() {
+        let t = tempfile::tempdir().unwrap();
+        let read = |sdk| Places::read(t.path(), sdk);
+        assert_eq!(read(None), Places::default());
+        let sdkconfig = format!("{SDKCONFIG}CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x1000\n");
+        std::fs::write(t.path().join("sdkconfig"), &sdkconfig).unwrap();
+        // The ready-made table is in the SDK.
+        assert_eq!(read(None), Places { bootloader: Some(0x1000), table: Some(0x8000), app: None });
+        let sdk = t.path().join("sdk");
+        std::fs::create_dir_all(sdk.join("components/partition_table")).unwrap();
+        std::fs::write(sdk.join("components/partition_table/partitions_singleapp.csv"), "nvs,data,nvs,,0x6000\nfactory,app,factory,,1M\n").unwrap();
+        assert_eq!(read(Some(&sdk)).app, Some(0x10000));
+        // The project's own table: without the factory program the first place for updates counts.
+        std::fs::write(t.path().join("sdkconfig"), configure(&sdkconfig, "partitions.csv", 4 << 20)).unwrap();
+        for (factory, app) in [("", 0x20000), ("f,app,factory,0x220000,1M\n", 0x220000)] {
+            let text = format!("otadata,data,ota,,0x2000\nb,app,ota_1,0x120000,1M\na,app,ota_0,0x20000,1M\n{factory}");
+            std::fs::write(t.path().join("partitions.csv"), text).unwrap();
+            assert_eq!(read(Some(&sdk)).app, Some(app));
+        }
     }
 
     #[test]

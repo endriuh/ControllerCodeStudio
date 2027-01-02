@@ -798,7 +798,7 @@ impl App {
                     self.dialog = Some(Dialog::EraseFlash);
                 }
                 ui.separator();
-                let built = crate::flash_file::Built::read(&self.dir()).app.filter(|f| f.is_file());
+                let built = crate::flash_file::built_app(&self.dir());
                 let r = ui.add_enabled(built.is_some(), Button::new(tr!("menu.show_output"))).on_disabled_hover_text(tr!("menu.no_output"));
                 if let Some(file) = built
                     && r.on_hover_text(file.display().to_string()).clicked()

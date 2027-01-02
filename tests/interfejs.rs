@@ -1195,6 +1195,21 @@ fn output_file_is_shown_and_flashed() {
         _ => None,
     };
     assert_eq!(window(&h), Some((file.display().to_string(), "0x20000".into())));
+    // The address is locked until “Advanced” is on, and turning it off brings back the right one.
+    let field = |h: &H| h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Address in flash").accesskit_node().is_disabled();
+    assert!(field(&h) && h.get_by_label("Advanced").rect().bottom() < h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Address in flash").rect().top());
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    assert!(!field(&h));
+    if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
+        w.address = "0x30000".into();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("The right address: 0x20000").is_some());
+    shot(&mut h, "flash-file-advanced");
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    assert!(field(&h) && window(&h).unwrap().1 == "0x20000" && h.query_by_label_contains("The right address").is_none());
     // The toolbar has a button with the same text, and the window is drawn after it.
     let button = |h: &H| h.get_all_by_label("Flash").last().unwrap().rect();
     let (a, b, c) = (button(&h), h.get_by_label("Flash and monitor").rect(), h.get_by_label("Close").rect());
@@ -1222,7 +1237,10 @@ fn output_file_is_shown_and_flashed() {
         if !address.is_empty() {
             assert_eq!(window(&h).unwrap().1, "");
             assert!(h.get_by_label("Flash and monitor").accesskit_node().is_disabled());
+            assert!(h.query_by_label_contains("check “Advanced”").is_some());
             shot(&mut h, "flash-file-unknown");
+            h.get_by_label("Advanced").click();
+            h.run_steps(3);
             for (text, off) in [("0x3001", true), (address, false)] {
                 if let Some(Dialog::FlashFile(w)) = &mut h.state_mut().dialog {
                     w.address = text.into();

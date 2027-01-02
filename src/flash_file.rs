@@ -5,12 +5,14 @@ use crate::dialogs::title;
 use crate::esp8266;
 use crate::icons::Icon;
 use crate::idf::{Env, Family, target_label};
+use crate::partitions::Places;
 use crate::text_menu::text_field;
 use egui::{Align, Button, Color32, Grid, Layout, RichText, TextEdit, Ui};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Where ESP-IDF puts the program and the partition table when the project does not say otherwise.
 const APP: u32 = 0x10000;
@@ -51,28 +53,64 @@ struct Part {
     file: PathBuf,
 }
 
-/// What the last build made and where it goes in flash.
+type Parts = HashMap<String, serde_json::Value>;
+
+/// The description of the last build.
+fn parts(project: &Path) -> Parts {
+    let text = std::fs::read_to_string(project.join("build/flasher_args.json"));
+    text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn part(parts: &Parts, name: &str) -> Option<Part> {
+    Part::deserialize(parts.get(name)?).ok()
+}
+
+/// The program file from the last build, if it still exists.
+pub fn built_app(project: &Path) -> Option<PathBuf> {
+    part(&parts(project), "app").map(|p| project.join("build").join(p.file)).filter(|f| f.is_file())
+}
+
+/// What the last build made and where it goes in flash. Before the first build the configuration of the project gives the addresses.
 #[derive(Default)]
 pub struct Built {
     /// The program file, also when it has been deleted since.
     pub app: Option<PathBuf>,
     app_at: Option<u32>,
     table_at: Option<u32>,
+    bootloader_at: Option<u32>,
+    /// All files written to the board after the build.
+    files: Vec<(PathBuf, u32)>,
 }
 
 impl Built {
-    pub fn read(project: &Path) -> Self {
-        let build = project.join("build");
-        let parts: HashMap<String, serde_json::Value> =
-            std::fs::read_to_string(build.join("flasher_args.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let part = |name: &str| Part::deserialize(parts.get(name)?).ok();
+    /// `sdk` is the folder of the SDK, which has the ready-made partition tables.
+    pub fn read(project: &Path, sdk: Option<&Path>) -> Self {
+        let (build, parts) = (project.join("build"), parts(project));
+        let part = |name| part(&parts, name);
         let app = part("app");
+        let files: HashMap<String, PathBuf> = parts.get("flash_files").and_then(|f| HashMap::deserialize(f).ok()).unwrap_or_default();
+        let planned_at = Places::read(project, sdk);
+        let planned = |at: Option<u64>| at.and_then(|a| a.try_into().ok());
         Self {
-            app_at: app.as_ref().and_then(|p| address(&p.offset)),
+            files: files.into_iter().filter_map(|(at, file)| Some((build.join(file).canonicalize().ok()?, address(&at)?))).collect(),
+            bootloader_at: part("bootloader").and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.bootloader)),
+            app_at: app.as_ref().and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.app)),
             app: app.map(|p| build.join(p.file)),
             // The second name comes from ESP8266_RTOS_SDK.
-            table_at: part("partition-table").or_else(|| part("partition_table")).and_then(|p| address(&p.offset)),
+            table_at: part("partition-table").or_else(|| part("partition_table")).and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.table)),
         }
+    }
+
+    /// The right address for the file, if it is certain.
+    fn address_of(&self, file: &Path, content: Content, family: Family) -> Option<u32> {
+        let listed = file.canonicalize().ok().and_then(|f| self.files.iter().find(|(path, _)| *path == f));
+        listed.map(|(_, at)| *at).or_else(|| match content {
+            Content::App => Some(self.app_at.unwrap_or(APP)),
+            Content::Full => Some(0),
+            Content::Table => Some(self.table_at.unwrap_or(TABLE)),
+            Content::Bootloader => self.bootloader_at.or((family == Family::Esp8266).then_some(0)),
+            Content::Unknown => None,
+        })
     }
 }
 
@@ -82,6 +120,8 @@ enum Content {
     App,
     /// The bootloader, the partition table and the program in one file, e.g. from `merge-bin`.
     Full,
+    Bootloader,
+    Table,
     Unknown,
 }
 
@@ -142,9 +182,12 @@ fn recognize(file: &Path, built: &Built, family: Family) -> (Content, Option<Chi
     let table = built.table_at.unwrap_or(TABLE) as usize;
     let length = (table + 2).max(BOOTLOADERS[2] + DESCRIPTION.end);
     let mut data = vec![];
-    if std::fs::File::open(file).and_then(|f| f.take(length as u64).read_to_end(&mut data)).is_err() {
-        return (Content::Unknown, None);
-    }
+    let read = |f: std::fs::File| {
+        let size = f.metadata()?.len();
+        f.take(length as u64).read_to_end(&mut data)?;
+        Ok(size)
+    };
+    let Ok(size) = std::fs::File::open(file).and_then(read) else { return (Content::Unknown, None) };
     let image = data.first() == Some(&0xE9);
     let described = data.get(DESCRIPTION) == Some(&DESCRIBED);
     // The ESP8266 has no such description there, but its program starts in flash and the bootloader in RAM.
@@ -153,6 +196,11 @@ fn recognize(file: &Path, built: &Built, family: Family) -> (Content, Option<Chi
         Content::App
     } else if data.get(table..table + 2) == Some(&[0xAA, 0x50]) {
         Content::Full
+    } else if data.starts_with(&[0xAA, 0x50]) && size <= u64::from(SECTOR) {
+        Content::Table
+    } else if size <= table as u64 && Chip::of_image(&data).is_some() {
+        // Programs have a description and are too large to fit before the partition table.
+        Content::Bootloader
     } else {
         Content::Unknown
     };
@@ -173,16 +221,34 @@ fn address(text: &str) -> Option<u32> {
 pub struct Window {
     pub path: String,
     pub address: String,
+    /// Whether the user gives the address. Otherwise the program sets it.
+    pub advanced: bool,
     built: Built,
-    /// The path for which the address was set, what the file contains and for which chip.
-    checked: Option<(String, Content, Option<Chip>)>,
+    checked: Option<Checked>,
+}
+
+/// What was found in the file.
+struct Checked {
+    path: String,
+    /// The file may be built again or appear while the window is open.
+    changed: Option<SystemTime>,
+    content: Content,
+    chip: Option<Chip>,
+    /// The right address, if it is certain.
+    at: Option<u32>,
+}
+
+impl Checked {
+    fn address(&self) -> String {
+        self.at.map(|a| format!("{a:#x}")).unwrap_or_default()
+    }
 }
 
 impl Window {
     pub fn new(app: &App) -> Self {
-        let built = Built::read(&app.dir());
+        let built = Built::read(&app.dir(), app.env.as_ref().map(|e| e.idf.as_path()));
         let path = built.app.as_ref().filter(|f| f.is_file()).map(|f| f.display().to_string()).unwrap_or_default();
-        Self { path, address: String::new(), built, checked: None }
+        Self { path, address: String::new(), advanced: false, built, checked: None }
     }
 }
 
@@ -201,18 +267,27 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
             }
         });
         ui.end_row();
-        let l = ui.label(tr!("flash_file.address"));
         // After the path field, so that a new path sets the address right away.
-        if w.checked.as_ref().is_none_or(|(path, ..)| *path != w.path) {
-            let (content, chip) = recognize(&project.join(w.path.trim()), &w.built, app.family());
-            w.address = match content {
-                Content::App => format!("{:#x}", w.built.app_at.unwrap_or(APP)),
-                Content::Full => "0x0".into(),
-                Content::Unknown => String::new(),
-            };
-            w.checked = Some((w.path.clone(), content, chip));
+        let file = project.join(w.path.trim());
+        let changed = file.metadata().and_then(|m| m.modified()).ok();
+        let new_path = w.checked.as_ref().is_none_or(|c| c.path != w.path);
+        if new_path || w.checked.as_ref().is_some_and(|c| c.changed != changed) {
+            let (content, chip) = recognize(&file, &w.built, app.family());
+            let at = w.built.address_of(&file, content, app.family());
+            w.checked = Some(Checked { path: w.path.clone(), changed, content, chip, at });
         }
-        text_field(ui, TextEdit::singleline(&mut w.address).desired_width(120.0)).labelled_by(l.id);
+        ui.label("");
+        ui.checkbox(&mut w.advanced, tr!("flash_file.advanced")).on_hover_text(tr!("flash_file.advanced_hint"));
+        ui.end_row();
+        if (new_path || !w.advanced)
+            && let Some(c) = &w.checked
+        {
+            w.address = c.address();
+        }
+        let l = ui.label(tr!("flash_file.address"));
+        ui.add_enabled_ui(w.advanced, |ui| {
+            text_field(ui, TextEdit::singleline(&mut w.address).desired_width(120.0)).labelled_by(l.id);
+        });
         ui.end_row();
     });
     ui.add_space(6.0);
@@ -220,7 +295,8 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
     let exists = file.is_file();
     let at = address(&w.address).filter(|a| a % SECTOR == 0);
     let target = app.project.as_ref().map(|p| p.target.clone()).unwrap_or_default();
-    let chip = w.checked.as_ref().and_then(|(.., chip)| *chip);
+    let chip = w.checked.as_ref().and_then(|c| c.chip);
+    let right = w.checked.as_ref().and_then(|c| c.at);
     let suits = chip.and_then(|c| c.suits(&target));
     let (hint, wrong) = if w.path.trim().is_empty() {
         (tr!("flash_file.choose"), false)
@@ -229,14 +305,25 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
     } else if at.is_none() && !w.address.trim().is_empty() {
         (tr!("flash_file.wrong_address"), true)
     } else {
-        match w.checked.as_ref().map(|(_, c, _)| *c) {
-            Some(Content::App) => (tr!("flash_file.app"), false),
-            Some(Content::Full) => (tr!("flash_file.full"), false),
-            _ => (tr!("flash_file.unknown"), false),
-        }
+        let text = match w.checked.as_ref().map(|c| c.content) {
+            Some(Content::App) => tr!("flash_file.app"),
+            Some(Content::Full) => tr!("flash_file.full"),
+            Some(Content::Bootloader) if right.is_some() => tr!("flash_file.bootloader"),
+            Some(Content::Table) => tr!("flash_file.table"),
+            _ if right.is_some() => tr!("flash_file.from_build"),
+            _ if w.advanced => tr!("flash_file.unknown"),
+            _ => tr!("flash_file.unknown_locked"),
+        };
+        (text, false)
     };
     ui.label(RichText::new(hint).color(if wrong { ui.visuals().error_fg_color } else { ui.visuals().weak_text_color() }));
     if exists {
+        if let (Some(right), Some(at)) = (right, at)
+            && right != at
+        {
+            ui.add_space(4.0);
+            Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("flash_file.other_address", address = format!("{right:#x}")));
+        }
         ui.add_space(4.0);
         let project = target_label(&target);
         match (chip, suits) {
@@ -335,7 +422,7 @@ mod tests {
         // Beginnings of real ESP8266 files: the program and the bootloader.
         let none = Built::default();
         assert_eq!(check(&[0xE9, 5, 2, 0x20, 0x80, 9, 0x21, 0x40], &none, Family::Esp8266), Content::App);
-        assert_eq!(check(&[0xE9, 3, 2, 0x40, 0x38, 3, 0x10, 0x40], &none, Family::Esp8266), Content::Unknown);
+        assert_eq!(check(&[0xE9, 3, 2, 0x40, 0x38, 3, 0x10, 0x40], &none, Family::Esp8266), Content::Bootloader);
         assert_eq!(check(&[], &none, Family::Esp32), Content::Unknown);
     }
 
@@ -391,6 +478,36 @@ mod tests {
     }
 
     #[test]
+    fn address_is_known_for_every_recognized_file() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("a.bin");
+        let built = Built { bootloader_at: Some(0x2000), table_at: Some(0x9000), app_at: Some(0x20000), ..Built::default() };
+        let check = |data: &[u8], built: &Built, family| {
+            std::fs::write(&file, data).unwrap();
+            let content = recognize(&file, built, family).0;
+            (content, built.address_of(&file, content, family))
+        };
+        let none = Built::default();
+        let (boot, mut table) = (image(0, false), vec![0xFF; 0xC00]);
+        table[..2].copy_from_slice(&[0xAA, 0x50]);
+        assert_eq!(check(&boot, &built, Family::Esp32), (Content::Bootloader, Some(0x2000)));
+        assert_eq!(check(&table, &built, Family::Esp32), (Content::Table, Some(0x9000)));
+        assert_eq!(check(&image(0, true), &built, Family::Esp32), (Content::App, Some(0x20000)));
+        // Without a build and a configuration. The place of the bootloader depends on the chip, so it is not guessed.
+        assert_eq!(check(&boot, &none, Family::Esp32), (Content::Bootloader, None));
+        assert_eq!(check(&[0xE9, 3, 2, 0x40, 0x38, 3, 0x10, 0x40], &none, Family::Esp8266), (Content::Bootloader, Some(0)));
+        assert_eq!(check(&table, &none, Family::Esp32), (Content::Table, Some(TABLE)));
+        // Too large for a bootloader, e.g. a program of an old SDK without the description.
+        let mut large = boot.clone();
+        large.resize(0x9001, 0);
+        assert_eq!(check(&large, &built, Family::Esp32), (Content::Unknown, None));
+        // The build knows the address of its files also when their content says nothing.
+        let listed = Built { files: vec![(file.canonicalize().unwrap(), 0x110000)], ..Built::default() };
+        assert_eq!(check(b"data", &listed, Family::Esp32), (Content::Unknown, Some(0x110000)));
+        assert_eq!(check(b"data", &none, Family::Esp32), (Content::Unknown, None));
+    }
+
+    #[test]
     fn chip_must_be_the_same() {
         assert_eq!(["esp32", "esp32s3", "esp8266"].map(|t| Chip::Target("esp32").suits(t)), [Some(true), Some(false), Some(false)]);
         // A new chip that neither the program nor the file names.
@@ -400,13 +517,16 @@ mod tests {
     #[test]
     fn build_says_where_the_program_goes() {
         let t = tempfile::tempdir().unwrap();
-        assert!(Built::read(t.path()).app.is_none());
+        assert!(Built::read(t.path(), None).app.is_none());
         std::fs::create_dir(t.path().join("build")).unwrap();
         for table in ["partition-table", "partition_table"] {
-            let text = format!(r#"{{"flash_files": {{"0x0": "b.bin"}}, "app": {{"offset": "0x20000", "file": "a.bin", "encrypted": "false"}},
+            std::fs::write(t.path().join("build/b.bin"), "").unwrap();
+            let text = format!(r#"{{"flash_files": {{"0x0": "b.bin"}}, "bootloader": {{"offset": "0x1000", "file": "b.bin"}},
+                 "app": {{"offset": "0x20000", "file": "a.bin", "encrypted": "false"}},
                 "{table}": {{"offset": "0x9000", "file": "t.bin"}}}}"#);
             std::fs::write(t.path().join("build/flasher_args.json"), text).unwrap();
-            let b = Built::read(t.path());
+            let b = Built::read(t.path(), None);
+            assert_eq!((b.bootloader_at, b.files), (Some(0x1000), vec![(t.path().join("build/b.bin").canonicalize().unwrap(), 0)]));
             assert_eq!((b.app, b.app_at, b.table_at), (Some(t.path().join("build/a.bin")), Some(0x20000), Some(0x9000)));
         }
     }

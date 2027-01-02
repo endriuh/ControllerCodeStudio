@@ -6511,7 +6511,7 @@ fn monitor_filters_and_saves_log() {
     h.state_mut().toasts.clear();
     let go = t.path().join("continue");
     let code = format!(
-        "echo build; echo 'Executing action: monitor'; printf '\\033[0;32mI (10) main: start\\033[0m\\n\\033[0;31mE (20) wifi: no network\\033[0m\\nprintf without level\\n\\033[0;33mW (30) wifi: retrying\\033[0m\\n'; while [ ! -e '{}' ]; do sleep 0.05; done; echo 'I (40) main: end'; exec sleep 60",
+        "echo build; echo 'Executing action: monitor'; printf '\\033[0;32mI (10) main: start\\033[0m\\n\\033[0;31mE (20) wifi: no network\\033[0m\\nprintf without level\\n\\033[0;33mW (30) wifi: retrying\\033[0m\\nD (32) main: details\\nV (35) main: more details\\n'; while [ ! -e '{}' ]; do sleep 0.05; done; echo 'I (40) main: end'; exec sleep 60",
         go.display()
     );
     let start = |h: &mut H| h.state_mut().start_task(TaskKind::Monitor, "trial", ["sh", "-c", &code].map(str::to_owned).into(), p.clone());
@@ -6533,6 +6533,12 @@ fn monitor_filters_and_saves_log() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "I").click();
     h.run_steps(3);
     assert!(!text(&h).contains("start") && text(&h).contains("no network") && text(&h).contains("printf without level"), "{}", text(&h));
+    shot(&mut h, "monitor-levels");
+    h.get_by_label("Light theme").click();
+    h.run_steps(4);
+    shot(&mut h, "monitor-levels-light");
+    h.get_by_label("Dark theme").click();
+    h.run_steps(4);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "I").click();
     h.run_steps(3);
     assert_eq!(text(&h), all);
@@ -6564,7 +6570,7 @@ fn monitor_filters_and_saves_log() {
     wait(&mut h, "new line", 10, |_| read(&file).contains("end"));
     assert!(!text(&h).contains("end"));
     let saved = read(&file);
-    assert_eq!(saved.lines().count(), 5, "{saved}");
+    assert_eq!(saved.lines().count(), 7, "{saved}");
     assert!(saved.contains("  I (10) main: start\n") && !saved.contains('\x1b') && !saved.contains("build"));
     assert!(h.state().local_history().versions(&file).iter().any(|v| v.text().as_deref() == Some("previous log\n")));
     h.get_by_label("Stop saving").click();

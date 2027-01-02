@@ -573,20 +573,28 @@ impl Terminal {
             self.selection = None;
         }
 
+        let levels = if self.log.is_some() && self.monitor_started() && !p.screen().alternate_screen() {
+            row_levels(p.screen_mut())
+        } else {
+            vec![]
+        };
         let screen = p.screen();
         let sel = self.selection.map(|[a, b]| if a <= b { (a, b) } else { (b, a) });
         for row in 0..rows {
             let y = origin.y + row as f32 * ch;
+            let line_fg = levels.get(row as usize).copied().flatten().map_or(fg, |l| palette(LEVEL_COLORS[l], dark));
+            // The time before the line is dim and keeps the usual color.
+            let style_of = |c: &vt100::Cell| cell_style(c, if c.dim() { fg } else { line_fg }, bg, dark);
             let mut col = 0;
             while col < cols {
                 let Some(cell) = screen.cell(row, col) else { break };
-                let style = cell_style(cell, fg, bg, dark);
+                let style = style_of(cell);
                 let start = col;
                 let mut text = String::new();
                 // We draw non-ASCII characters separately, so that the width of the fallback font does not spoil the grid.
                 while col < cols {
                     let Some(c) = screen.cell(row, col) else { break };
-                    if col > start && cell_style(c, fg, bg, dark) != style {
+                    if col > start && style_of(c) != style {
                         break;
                     }
                     let s = if c.has_contents() { c.contents() } else { " " };
@@ -731,6 +739,27 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// The palette colors of log lines, in the order of [`monitor::LEVELS`]: red, yellow, green, blue and purple.
+const LEVEL_COLORS: [u8; 5] = [1, 3, 2, 4, 5];
+
+/// The log level of each visible row. Rows of a wrapped line have the level of the whole line.
+fn row_levels(s: &mut vt100::Screen) -> Vec<Option<usize>> {
+    let (rows, cols) = (s.size().0.get(), s.size().1.get());
+    let view = s.scrollback();
+    // The first visible row may continue a line that begins above it, at most one screen higher.
+    s.set_scrollback(view + rows as usize);
+    let above = (s.scrollback() - view) as u16;
+    let mut all: Vec<(String, bool)> = s.rows(0, cols).zip(0..above).map(|(text, r)| (text, s.row_wrapped(r))).collect();
+    s.set_scrollback(view);
+    all.extend(s.rows(0, cols).zip(0..rows).map(|(text, r)| (text, s.row_wrapped(r))));
+    let mut out = Vec::with_capacity(all.len());
+    for line in all.split_inclusive(|(_, wrapped)| !wrapped) {
+        let text: String = line.iter().map(|(text, _)| text.as_str()).collect();
+        out.resize(out.len() + line.len(), monitor::line_level(&text));
+    }
+    out.split_off(above as usize)
 }
 
 fn clear_screen(s: &mut vt100::Screen, keep_line: bool) {
@@ -1110,6 +1139,20 @@ pub fn parse_problem(line: &str, cwd: &Path) -> Option<Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_rows_have_levels() {
+        let mut p = vt100::Parser::new(nz(4), nz(20), 50);
+        p.process(b"E (1) a: a long line that takes three rows\r\nplain\r\nD (2) b: x\r\n12:01:02.123 V (3) tag: y\r\nW (4) c: z\r\nI (5) d: q");
+        let s = p.screen_mut();
+        assert_eq!(row_levels(s), [Some(4), Some(4), Some(1), Some(2)]);
+        // The beginning of a line above the screen.
+        for (view, want) in [(1, [Some(3), Some(4), Some(4), Some(1)]), (4, [Some(0), Some(0), None, Some(3)]), (5, [Some(0), Some(0), Some(0), None])] {
+            s.set_scrollback(view);
+            assert_eq!(row_levels(s), want, "{view}");
+            assert_eq!(s.scrollback(), view);
+        }
+    }
 
     #[test]
     fn frames_are_drawn_with_lines() {

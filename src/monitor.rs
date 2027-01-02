@@ -89,6 +89,13 @@ fn header(text: &str) -> Option<(usize, &str)> {
     }
 }
 
+/// The level (an index in [`LEVELS`]) of a line on the screen, also with the time from [`Log`] before it.
+pub fn line_level(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    let timed = b.len() > TIME_WIDTH && [(2, b':'), (5, b':'), (8, b'.'), (12, b' ')].iter().all(|(i, c)| b[*i] == *c);
+    header(if timed { text.get(TIME_WIDTH..)? } else { text }).map(|(level, _)| level)
+}
+
 /// Unfinished text may still turn out to be the beginning of a log line.
 fn may_be_header(text: &str) -> bool {
     let mut c = text.chars();
@@ -326,6 +333,9 @@ mod tests {
             ("żółw", None),
         ] {
             assert_eq!(header(text), want, "{text}");
+            for line in [text.to_owned(), format!("12:01:02.123 {text}")] {
+                assert_eq!(line_level(&line), want.map(|(level, _)| level), "{line}");
+            }
         }
     }
 

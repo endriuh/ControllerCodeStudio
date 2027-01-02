@@ -31,6 +31,21 @@ const CLOSE_SIZE: f32 = 18.0;
 pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x6B, 0x40);
 /// The background of buttons that delete something irreversibly.
 pub const DANGER: Color32 = Color32::from_rgb(0xB0, 0x38, 0x30);
+/// The background and the letter of an enabled console level button, in the order of [`crate::monitor::LEVELS`].
+/// `None` leaves the blue of the theme.
+fn level_colors(level: usize, dark: bool) -> Option<(Color32, Color32)> {
+    let (dark_theme, light_theme) = match level {
+        0 => ((0xA83A34, 0xFFFFFF), (0xF5A9A3, 0x6B1410)),
+        1 => ((0xD9B430, 0x1E1A08), (0xF5D84E, 0x4A3A00)),
+        2 => ((0x2F7A45, 0xFFFFFF), (0x9CDCAB, 0x0F4A20)),
+        4 => ((0x7546A8, 0xFFFFFF), (0xD0B2F2, 0x43206B)),
+        _ => return None,
+    };
+    let rgb = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    let (back, letter) = if dark { dark_theme } else { light_theme };
+    Some((rgb(back), rgb(letter)))
+}
+
 /// The heavier font of the light theme; the default one is too thin on a light background.
 pub(crate) const LIGHT_FONT: &str = "light";
 
@@ -1769,10 +1784,18 @@ impl App {
                     ui.spacing_mut().button_padding = vec2(2.0, 2.0);
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.spacing_mut().interact_size.y = 22.0;
+                    let blue = ui.visuals().selection.bg_fill;
                     // The order on the screen: I, W, E, D, V.
                     for i in [2, 1, 0, 3, 4] {
                         let (on, name) = (&mut self.monitor.levels[i], names[i]);
-                        let b = Button::selectable(*on, crate::monitor::LEVELS[i].to_string());
+                        let mut letter = RichText::new(crate::monitor::LEVELS[i].to_string());
+                        if let Some((back, color)) = level_colors(i, self.settings.dark).filter(|_| *on) {
+                            ui.visuals_mut().selection.bg_fill = back;
+                            letter = letter.color(color);
+                        } else {
+                            ui.visuals_mut().selection.bg_fill = blue;
+                        }
+                        let b = Button::selectable(*on, letter);
                         if ui.add_sized(vec2(22.0, 22.0), b).on_hover_text(tr!("monitor.level_hint", name)).clicked() {
                             *on = !*on;
                             back = true;

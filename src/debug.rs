@@ -940,6 +940,9 @@ impl App {
         if self.family() == Family::Esp8266 {
             return self.toast(tr!("esp8266.no_debugger"), true);
         }
+        if self.family() == Family::Avr {
+            return self.toast(tr!("avr.no_debugger"), true);
+        }
         match self.debug_ready() {
             Ok(true) => self.idf(TaskKind::Debug, tr!("debug.task"), &["flash"]),
             Ok(false) => self.dialog = Some(Dialog::GdbStub),
@@ -1100,6 +1103,10 @@ impl App {
 
     /// Adds or removes a breakpoint in a line counted from zero.
     pub fn toggle_break(&mut self, path: &Path, line: usize) {
+        // Without a debugger a breakpoint would only mislead.
+        if self.family() == Family::Avr {
+            return;
+        }
         self.project_dirty = true;
         if let Some(i) = self.breaks.iter().position(|b| b.path == path && b.line == line) {
             let b = self.breaks.remove(i);

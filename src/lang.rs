@@ -231,6 +231,9 @@ mod tests {
     fn keys_in_code_exist() {
         let mut used = BTreeSet::from([NAME.to_owned()]);
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten() {
+            if f.path().is_dir() {
+                continue;
+            }
             if f.file_name() == "lang.rs" {
                 used.extend([
                     "lang.bad_extension".into(),

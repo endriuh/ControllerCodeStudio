@@ -49,6 +49,15 @@ fn language_changes_after_save() {
     let (first, last) = (h.get_by_label(&polish("toolbar.run")).rect(), h.get_by_value("Auto (ttyACM0)").rect());
     assert!((first.center().y - last.center().y).abs() < 4.0, "{first:?} {last:?}");
     assert!(last.right() <= controller_code_studio::ui::MIN_WINDOW_SIZE[0], "{last:?}");
+    // AVR projects have the programmer there in place of some buttons.
+    let project = h.state_mut().project.as_mut().unwrap();
+    project.target = "atmega2560".into();
+    project.avr = Some(controller_code_studio::avr::BOARDS.iter().find(|b| b.target == "atmega2560").unwrap().options());
+    h.run_steps(4);
+    shot(&mut h, "language-toolbar-avr");
+    let (first, last) = (h.get_by_label(&polish("toolbar.run")).rect(), h.get_by_value("Arduino Mega (USB)").rect());
+    assert!((first.center().y - last.center().y).abs() < 4.0, "{first:?} {last:?}");
+    assert!(last.right() <= controller_code_studio::ui::MIN_WINDOW_SIZE[0], "{last:?}");
     assert!(h.state_mut().close_project());
     h.set_size(controller_code_studio::ui::WINDOW_SIZE.into());
     h.run_steps(3);

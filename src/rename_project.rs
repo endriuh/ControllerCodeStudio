@@ -18,7 +18,7 @@ const CMAKE: &str = "CMakeLists.txt";
 /// Hidden directories with settings that may mention the project; the other ones belong to tools.
 const HIDDEN: [&str; 5] = [".vscode", ".github", ".devcontainer", ".idea", ".settings"];
 /// Files that the build creates under the name of the project.
-const PRODUCTS: [&str; 5] = [".elf", ".bin", ".map", ".uf2", ".ccsproj"];
+const PRODUCTS: [&str; 7] = [".elf", ".bin", ".hex", ".eep", ".map", ".uf2", ".ccsproj"];
 
 /// A project file that mentions the project.
 #[derive(Clone, Debug, PartialEq)]

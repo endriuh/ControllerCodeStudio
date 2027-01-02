@@ -1,6 +1,6 @@
 //! Detecting ESP-IDF installations, the build environment and cooperation with EIM.
 
-use crate::esp8266;
+use crate::{avr, esp8266};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::io::Read;
@@ -22,23 +22,35 @@ pub enum Family {
     #[default]
     Esp32,
     Esp8266,
+    Avr,
 }
 
 impl Family {
-    pub const ALL: [Self; 2] = [Self::Esp32, Self::Esp8266];
+    pub const ALL: [Self; 3] = [Self::Esp32, Self::Esp8266, Self::Avr];
 
     pub fn of_target(target: &str) -> Self {
-        if target == esp8266::TARGET { Self::Esp8266 } else { Self::Esp32 }
+        match target {
+            esp8266::TARGET => Self::Esp8266,
+            t if avr::is_target(t) => Self::Avr,
+            _ => Self::Esp32,
+        }
     }
 
     pub fn of_sdk(dir: &Path) -> Self {
-        if esp8266::is_sdk(dir) { Self::Esp8266 } else { Self::Esp32 }
+        if avr::is_sdk(dir) {
+            Self::Avr
+        } else if esp8266::is_sdk(dir) {
+            Self::Esp8266
+        } else {
+            Self::Esp32
+        }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Esp32 => "ESP32",
             Self::Esp8266 => "ESP8266",
+            Self::Avr => "AVR",
         }
     }
 
@@ -46,6 +58,7 @@ impl Family {
         match self {
             Self::Esp32 => "ESP-IDF",
             Self::Esp8266 => esp8266::SDK,
+            Self::Avr => "AVR SDK",
         }
     }
 
@@ -54,15 +67,28 @@ impl Family {
         match self {
             Self::Esp32 => "esp32",
             Self::Esp8266 => esp8266::TARGET,
+            Self::Avr => avr::TARGET,
         }
     }
 
     /// The name of an `idf.py` command in the SDK of this family; `None` when the SDK does not have it.
     pub fn command(self, name: &str) -> Option<&str> {
         match self {
-            Self::Esp32 => Some(name),
+            // Only programmers of AVR chips have these.
+            Self::Esp32 => Some(name).filter(|n| !matches!(*n, "fuses" | "eeprom-flash")),
             Self::Esp8266 => esp8266::command(name),
+            Self::Avr => avr::command(name),
         }
+    }
+
+    /// Whether a project can be moved to a chip of the other family. AVR programs use registers and libraries that ESP chips do not have.
+    pub fn compatible(self, other: Self) -> bool {
+        (self == Self::Avr) == (other == Self::Avr)
+    }
+
+    /// The text of `CMakeLists.txt` for the SDK of this family.
+    pub fn cmake(self, text: String) -> String {
+        if self == Self::Avr { avr::cmake(&text) } else { text }
     }
 }
 
@@ -120,7 +146,7 @@ struct EimEntry {
 }
 
 pub fn is_idf(dir: &Path) -> bool {
-    dir.join("tools/idf.py").is_file() && dir.join("components").is_dir()
+    avr::is_sdk(dir) || dir.join("tools/idf.py").is_file() && dir.join("components").is_dir()
 }
 
 /// The default “espressif” directory that EIM installs into.
@@ -205,8 +231,10 @@ pub fn discover(roots: &[PathBuf]) -> Vec<Installation> {
 }
 
 pub fn version(idf: &Path) -> Option<String> {
-    if esp8266::is_sdk(idf) {
-        return esp8266::version(idf);
+    match Family::of_sdk(idf) {
+        Family::Esp32 => {}
+        Family::Esp8266 => return esp8266::version(idf),
+        Family::Avr => return avr::version(idf),
     }
     let text = std::fs::read_to_string(idf.join("tools/cmake/version.cmake")).ok()?;
     let get = |k: &str| {
@@ -219,8 +247,10 @@ pub fn version(idf: &Path) -> Option<String> {
 
 /// Chips supported by the given ESP-IDF version; `true` means preliminary support (preview).
 pub fn targets(idf: &Path) -> Vec<(String, bool)> {
-    if esp8266::is_sdk(idf) {
-        return vec![(esp8266::TARGET.into(), false)];
+    match Family::of_sdk(idf) {
+        Family::Esp32 => {}
+        Family::Esp8266 => return vec![(esp8266::TARGET.into(), false)],
+        Family::Avr => return avr::CHIPS.iter().map(|c| (c.target.into(), false)).collect(),
     }
     let text =
         std::fs::read_to_string(idf.join("tools/idf_py_actions/constants.py")).unwrap_or_default();
@@ -244,6 +274,9 @@ pub fn targets(idf: &Path) -> Vec<(String, bool)> {
 pub fn target_label(target: &str) -> String {
     if target == esp8266::TARGET {
         return Family::Esp8266.name().into();
+    }
+    if let Some(c) = avr::find_chip(target) {
+        return c.name.into();
     }
     match target.strip_prefix("esp32") {
         Some("") => "ESP32".into(),
@@ -280,6 +313,8 @@ impl Env {
     pub fn has_toolchain(&self, target: &str) -> bool {
         if target == esp8266::TARGET {
             self.find("xtensa-lx106-elf-gcc").is_some()
+        } else if avr::is_target(target) {
+            self.find("avr-gcc").is_some() && self.find("avrdude").is_some()
         } else if is_xtensa(target) {
             self.find("xtensa-esp-elf-gcc").is_some()
                 || self.find(&format!("xtensa-{target}-elf-gcc")).is_some()
@@ -293,11 +328,11 @@ impl Env {
         let exe = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
         self.vars
             .iter()
-            .find(|(k, _)| k == "IDF_PYTHON_ENV_PATH")
+            .find(|(k, _)| k == "IDF_PYTHON_ENV_PATH" || k == avr::PYTHON_ENV)
             .is_none_or(|(_, v)| Path::new(v).join(exe).is_file())
     }
 
-    /// The program and arguments for calling `idf.py`.
+    /// The program and arguments for calling `idf.py` or its AVR counterpart.
     pub fn idf_py(&self) -> Result<Vec<String>, String> {
         let python = self
             .find("python")
@@ -305,7 +340,7 @@ impl Env {
             .ok_or(tr!("idf.python_not_found"))?;
         Ok(vec![
             python.to_string_lossy().into_owned(),
-            self.idf.join("tools/idf.py").to_string_lossy().into_owned(),
+            self.idf.join(if avr::is_sdk(&self.idf) { avr::TOOL } else { "tools/idf.py" }).to_string_lossy().into_owned(),
         ])
     }
 }
@@ -335,8 +370,23 @@ pub fn find_in(path: &OsString, program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The command that runs an installer kept as a Python script in the installation folder.
+pub(crate) fn python_installer(root: &Path, name: &str, text: &str) -> Result<Vec<String>, String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let python = ["python3", "python"].iter().find_map(|p| find_in(&path, p)).ok_or(tr!("esp8266.no_python"))?;
+    let script = root.join(name);
+    std::fs::create_dir_all(root)
+        .and_then(|()| crate::settings::write_atomic(&script, text.as_bytes()))
+        .map_err(|error| tr!("file.save_failed", file = script.display(), error))?;
+    // With `-I` Python does not look for modules in the folder of the script, where the user may have other files.
+    Ok([&python, Path::new("-I"), &script, root].map(|p| p.to_string_lossy().into_owned()).into())
+}
+
 /// Reads the environment of an installation. The call takes time (it runs a script), so it works in a thread.
 pub fn load_env(inst: &Installation) -> Result<Env, String> {
+    if inst.family() == Family::Avr {
+        return avr::env(inst);
+    }
     if let Some(env) = esp8266::env(inst) {
         return Ok(env);
     }
@@ -592,15 +642,19 @@ impl EimProgress {
         self.raise(self.tools_start + (TOOLS_END - self.tools_start) * ready.min(1.0));
     }
 
-    /// A step of the ESP8266_RTOS_SDK installer: `==> [2/5] …`.
-    fn esp8266_step(&mut self, line: &str) -> bool {
-        let Some((step, _)) = line.trim_start().strip_prefix("==> [").and_then(|l| l.split_once("/5] ")) else { return false };
+    /// A step of the ESP8266_RTOS_SDK installer: `==> [2/5] …`, or of the AVR one: `==> [2/4] …`.
+    fn script_step(&mut self, line: &str) -> bool {
+        let Some((step, _)) = line.trim_start().strip_prefix("==> [").and_then(|l| l.split_once("] ")) else { return false };
         let (start, stage) = match step {
-            "1" => (0.02, tr!("esp8266.step_sdk")),
-            "2" => (0.15, tr!("esp8266.step_libraries")),
-            "3" => (0.45, tr!("esp8266.step_compiler")),
-            "4" => (0.75, tr!("eim.python")),
-            "5" => (0.90, tr!("esp8266.step_clangd")),
+            "1/5" => (0.02, tr!("esp8266.step_sdk")),
+            "2/5" => (0.15, tr!("esp8266.step_libraries")),
+            "3/5" => (0.45, tr!("esp8266.step_compiler")),
+            "4/5" => (0.75, tr!("eim.python")),
+            "5/5" => (0.90, tr!("esp8266.step_clangd")),
+            "1/4" => (0.02, tr!("esp8266.step_compiler")),
+            "2/4" => (0.40, tr!("avr.step_avrdude")),
+            "3/4" => (0.50, tr!("eim.python")),
+            "4/4" => (0.80, tr!("esp8266.step_clangd")),
             _ => return false,
         };
         self.raise(start);
@@ -610,7 +664,7 @@ impl EimProgress {
 
     /// Accepts one line of output without ANSI codes.
     pub fn feed(&mut self, line: &str) {
-        if self.esp8266_step(line) {
+        if self.script_step(line) {
             return;
         }
         if let Some(bar) = bar_fraction(line) {
@@ -880,5 +934,6 @@ mod tests {
         assert_eq!(target_label("esp32"), "ESP32");
         assert_eq!(target_label("esp32c61"), "ESP32-C61");
         assert_eq!(target_label("esp8266"), "ESP8266");
+        assert_eq!(target_label("atmega328p"), "ATmega328P");
     }
 }

@@ -1,5 +1,6 @@
 //! The `.ccsproj` project file and creating projects from ESP-IDF templates and examples.
 
+use crate::avr;
 use crate::idf::Family;
 use crate::settings::write_atomic;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,9 @@ pub struct Project {
     /// The debugger connection: empty is automatic, `uart` or an OpenOCD probe file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub debug: String,
+    /// The clock and the programmer of an AVR chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avr: Option<avr::Options>,
     #[serde(skip)]
     pub file: PathBuf,
 }
@@ -53,6 +57,7 @@ impl Default for Project {
             active_file: None,
             breakpoints: BTreeMap::new(),
             debug: String::new(),
+            avr: None,
             file: PathBuf::new(),
         }
     }
@@ -65,6 +70,11 @@ impl Project {
 
     pub fn family(&self) -> Family {
         Family::of_target(&self.target)
+    }
+
+    /// The settings of an AVR chip, also when the project file does not have them.
+    pub fn avr(&self) -> avr::Options {
+        self.avr.clone().unwrap_or_else(|| avr::Options::for_target(&self.target))
     }
 
     pub fn load(file: &Path) -> Result<Self, String> {
@@ -116,7 +126,7 @@ impl Project {
                 tr!("project.no_project_call", path = path.display())
             })?;
         let p = Project {
-            target: target_from_sdkconfig(&dir).unwrap_or_else(|| "esp32".into()),
+            target: target_from_sdkconfig(&dir).unwrap_or_else(|| if avr::is_project(&cmake) { Family::Avr } else { Family::Esp32 }.target().into()),
             file: dir.join(format!("{name}.{EXT}")),
             open_files: main_source(&dir).into_iter().collect(),
             name,
@@ -127,7 +137,7 @@ impl Project {
     }
 }
 
-/// The main source file (with `app_main`), relative to the project directory.
+/// The main source file (with `app_main`, and for AVR chips with `main`), relative to the project directory.
 pub fn main_source(dir: &Path) -> Option<PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(dir.join("main"))
         .ok()?
@@ -138,7 +148,7 @@ pub fn main_source(dir: &Path) -> Option<PathBuf> {
     files.sort();
     let pick = files
         .iter()
-        .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("app_main")))
+        .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("app_main") || t.contains("int main(")))
         .or(files.first())?;
     pick.strip_prefix(dir).ok().map(Path::to_owned)
 }
@@ -296,6 +306,9 @@ pub enum Source {
 
 /// The list of ESP-IDF examples that are complete projects.
 pub fn list_examples(idf: &Path) -> Vec<PathBuf> {
+    if avr::is_sdk(idf) {
+        return avr::list_examples(idf);
+    }
     fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
         if std::fs::read_to_string(dir.join("CMakeLists.txt"))
             .is_ok_and(|t| project_call(&t).is_some())
@@ -327,6 +340,9 @@ pub fn create(
     target: &str,
 ) -> Result<Project, String> {
     let dir = new_dir(parent, name)?;
+    if Family::of_target(target) == Family::Avr {
+        return create_avr(idf, source, &dir, name, target);
+    }
     let from = match source {
         Source::TemplateC => idf.join("tools/templates/sample_project"),
         Source::TemplateCpp => idf.join("tools/templates/sample_project_cpp"),
@@ -356,6 +372,25 @@ pub fn create(
     set_flash_size(&dir, target).map_err(io)?;
 
     finish(&dir, idf, name, target)
+}
+
+/// An AVR project has the same folders, and an example is a single file.
+fn create_avr(sdk: &Path, source: &Source, dir: &Path, name: &str, target: &str) -> Result<Project, String> {
+    let (file, text) = match source {
+        Source::TemplateC => ("main.c", avr::start_code(target)),
+        Source::TemplateCpp => ("main.cpp", avr::start_code(target)),
+        Source::Example(e) => {
+            let file = avr::example(sdk, e);
+            ("main.c", std::fs::read_to_string(&file).map_err(|_| tr!("project.no_template", path = file.display()))?)
+        }
+    };
+    let cmake = avr::cmake(&crate::import::component_cmake(&[file.into()]));
+    std::fs::create_dir_all(dir.join("main"))
+        .and_then(|()| std::fs::write(dir.join("CMakeLists.txt"), avr::cmake(ROOT_CMAKE)))
+        .and_then(|()| std::fs::write(dir.join("main/CMakeLists.txt"), cmake))
+        .and_then(|()| std::fs::write(dir.join("main").join(file), text))
+        .map_err(|e| tr!("project.create_failed", error = e))?;
+    finish(dir, sdk, name, target)
 }
 
 /// Chips whose modules have at least 4 MB of flash. C2 and H2 sometimes come with 2 MB, and with a size larger than the real one the

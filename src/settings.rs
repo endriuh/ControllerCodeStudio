@@ -77,6 +77,7 @@ pub struct Settings {
     pub default_idf: Option<PathBuf>,
     /// The default ESP8266_RTOS_SDK.
     pub default_esp8266: Option<PathBuf>,
+    pub default_avr: Option<PathBuf>,
     /// The folder suggested for new and imported projects.
     pub projects_dir: PathBuf,
     /// The language code, i.e. the name of the `.ccsl` file. Files from older versions do not have this field, and that program was in
@@ -132,6 +133,7 @@ impl Default for Settings {
             idf_roots: vec![],
             default_idf: None,
             default_esp8266: None,
+            default_avr: None,
             projects_dir: dirs::home_dir().unwrap_or_default().join("ControllerCodeStudio"),
             language: crate::lang::DEFAULT.into(),
             dark: true,
@@ -233,7 +235,7 @@ impl Settings {
                 (path, color)
             })
             .collect();
-        self.idf_roots.iter_mut().chain(&mut self.default_idf).chain(&mut self.default_esp8266).for_each(fix);
+        self.idf_roots.iter_mut().chain(&mut self.default_idf).chain(&mut self.default_esp8266).chain(&mut self.default_avr).for_each(fix);
         fix(&mut self.projects_dir);
     }
 }

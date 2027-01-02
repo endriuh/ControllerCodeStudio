@@ -3,6 +3,7 @@
 use crate::cmake::List;
 use crate::app::{App, Msg, Pick, TaskKind};
 use crate::icons::Icon;
+use crate::avr;
 use crate::esp8266;
 use crate::idf::{self, Family};
 use crate::import;
@@ -18,7 +19,7 @@ use egui::{Button, ComboBox, Grid, Key, Modal, Panel, RichText, ScrollArea, Text
 use std::path::{Path, PathBuf};
 
 pub enum Dialog {
-    NewProject(NewProject),
+    NewProject(Box<NewProject>),
     Import(Box<Import>),
     RenameProject(Box<crate::rename_project::Window>),
     Idf(IdfManager),
@@ -75,6 +76,9 @@ pub struct NewProject {
     pub family: Family,
     /// An index in [`esp8266::BOARDS`].
     pub board: usize,
+    /// An index in [`avr::BOARDS`]; `None` for a chip without a board.
+    pub avr_board: Option<usize>,
+    pub avr: avr::Options,
     pub filter: String,
     pub error: Option<String>,
 }
@@ -89,6 +93,8 @@ impl NewProject {
             idf: app.default_installation(family).map(|i| i.path.clone()),
             family,
             board: 0,
+            avr_board: Some(0),
+            avr: avr::BOARDS[0].options(),
             filter: String::new(),
             error: None,
         }
@@ -129,6 +135,7 @@ pub enum SettingsPage {
     Ai,
     Esp,
     Esp8266,
+    Avr,
 }
 
 impl SettingsPage {
@@ -148,6 +155,7 @@ impl SettingsPage {
             Self::Ai => "AI",
             Self::Esp => Family::Esp32.name(),
             Self::Esp8266 => Family::Esp8266.name(),
+            Self::Avr => Family::Avr.name(),
         }
     }
 
@@ -174,7 +182,7 @@ impl SettingsPage {
             Self::Shortcuts => Settings { shortcuts: d.shortcuts, ..s },
             Self::Terminal => Settings { terminal: d.terminal, ..s },
             Self::Ai => Settings { ai: d.ai, ..s },
-            Self::Esp | Self::Esp8266 => s,
+            Self::Esp | Self::Esp8266 | Self::Avr => s,
         }
     }
 }
@@ -191,6 +199,7 @@ pub struct SettingsWindow {
     pub capture: Capture,
     pub idf: IdfManager,
     pub esp8266: IdfManager,
+    pub avr: IdfManager,
 }
 
 impl SettingsWindow {
@@ -203,12 +212,17 @@ impl SettingsWindow {
             capture: Capture::default(),
             idf: IdfManager::default(),
             esp8266: IdfManager::new(Family::Esp8266),
+            avr: IdfManager::new(Family::Avr),
         }
     }
 
     /// The SDK versions on the open page.
     pub fn manager(&mut self) -> &mut IdfManager {
-        if self.page == SettingsPage::Esp8266 { &mut self.esp8266 } else { &mut self.idf }
+        match self.page {
+            SettingsPage::Esp8266 => &mut self.esp8266,
+            SettingsPage::Avr => &mut self.avr,
+            _ => &mut self.idf,
+        }
     }
 }
 
@@ -231,6 +245,7 @@ impl IdfManager {
         let root = match family {
             Family::Esp32 => idf::default_root(),
             Family::Esp8266 => esp8266::default_root(),
+            Family::Avr => avr::default_root(),
         };
         Self {
             family,
@@ -279,7 +294,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 Dialog::EraseFlash => {
-                    match confirm(ui, tr!("erase.title"), tr!("erase.text"), tr!("erase.button"), crate::ui::DANGER) {
+                    let text = if app.family() == Family::Avr { tr!("avr.erase_text") } else { tr!("erase.text") };
+                    match confirm(ui, tr!("erase.title"), text, tr!("erase.button"), crate::ui::DANGER) {
                         Some(true) => {
                             app.idf(TaskKind::Flash, tr!("task.erase_flash"), &["erase-flash"]);
                             // `idf` may have set its own window; we do not overwrite it.
@@ -461,7 +477,7 @@ fn confirm(ui: &mut Ui, head: &str, msg: &str, ok: &str, color: egui::Color32) -
     colored_buttons(ui, ok, true, color)
 }
 
-fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
+fn new_project(app: &mut App, ui: &mut Ui, mut n: Box<NewProject>) -> Next {
     ui.set_width(640.0);
     title(ui, tr!("new_project.title"));
     if app.default_installation(n.family).is_none() {
@@ -480,7 +496,18 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
             }
         });
         ui.end_row();
+        if n.family == Family::Avr {
+            avr_board(ui, &mut n);
+        }
         idf_and_target(app, ui, &mut n.idf, &mut n.target, Some(n.family));
+        if let Some(chip) = avr::find_chip(&n.target) {
+            if n.avr_board.is_some_and(|b| avr::BOARDS[b].target != n.target) || !n.avr.programmer().suits(chip) {
+                // Another chip is not on this board any more.
+                n.avr_board = None;
+                n.avr = avr::Options::for_target(&n.target);
+            }
+            avr_options(ui, chip, &mut n.avr);
+        }
         if n.family == Family::Esp8266 {
             let l = ui.label(tr!("esp8266.board"));
             let shown = |b: &esp8266::Board| format!("{} · {} MB", b.name, b.flash_mb);
@@ -502,8 +529,13 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
             ui.selectable_value(&mut n.source, Source::TemplateC, tr!("new_project.empty_c"));
             ui.selectable_value(&mut n.source, Source::TemplateCpp, tr!("new_project.empty_cpp"));
             let ex = matches!(n.source, Source::Example(_));
-            if ui.selectable_label(ex, if n.family == Family::Esp8266 { tr!("esp8266.example") } else { tr!("new_project.example") }).clicked() && !ex {
-                n.source = Source::Example(PathBuf::from("get-started/hello_world"));
+            let (name, first) = match n.family {
+                Family::Esp32 => (tr!("new_project.example"), "get-started/hello_world"),
+                Family::Esp8266 => (tr!("esp8266.example"), "get-started/hello_world"),
+                Family::Avr => (tr!("avr.example"), "blink"),
+            };
+            if ui.selectable_label(ex, name).clicked() && !ex {
+                n.source = Source::Example(PathBuf::from(first));
             }
         });
         ui.end_row();
@@ -545,7 +577,11 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
     match buttons(ui, tr!("new_project.create"), !n.name.is_empty()) {
         Some(true) => {
             let parent = PathBuf::from(n.parent.trim());
-            let created = project::create(&idf_path, &n.source, &parent, n.name.trim(), &n.target).and_then(|p| {
+            let created = project::create(&idf_path, &n.source, &parent, n.name.trim(), &n.target).and_then(|mut p| {
+                if n.family == Family::Avr {
+                    p.avr = Some(n.avr.clone());
+                    p.save()?;
+                }
                 if n.family == Family::Esp8266 {
                     esp8266::set_flash(p.dir(), esp8266::BOARDS[n.board].flash_mb).map_err(|e| tr!("project.create_failed", error = e))?;
                 }
@@ -568,12 +604,16 @@ fn new_project(app: &mut App, ui: &mut Ui, mut n: NewProject) -> Next {
 }
 
 fn no_idf(app: &mut App, ui: &mut Ui, family: Family, dialog: Dialog) -> Next {
-    let old = family == Family::Esp8266;
-    ui.label(if old { tr!("esp8266.needs_sdk") } else { tr!("new_project.needs_idf") });
+    let (text, get) = match family {
+        Family::Esp32 => (tr!("new_project.needs_idf"), tr!("new_project.get_idf")),
+        Family::Esp8266 => (tr!("esp8266.needs_sdk"), tr!("esp8266.get_sdk")),
+        Family::Avr => (tr!("avr.needs_sdk"), tr!("avr.get_sdk")),
+    };
+    ui.label(text);
     ui.add_space(8.0);
     let mut next = Next::Keep(dialog);
     ui.horizontal(|ui| {
-        if ui.button(if old { tr!("esp8266.get_sdk") } else { tr!("new_project.get_idf") }).clicked() {
+        if ui.button(get).clicked() {
             app.sdk_dialog(family);
         }
         if ui.button(tr!("common.cancel")).clicked() {
@@ -581,6 +621,75 @@ fn no_idf(app: &mut App, ui: &mut Ui, family: Family, dialog: Dialog) -> Next {
         }
     });
     next
+}
+
+/// The choice of a board sets the chip, its clock and the way of flashing.
+fn avr_board(ui: &mut Ui, n: &mut NewProject) {
+    let l = ui.label(tr!("esp8266.board"));
+    let shown = |b: Option<usize>| b.map_or(tr!("avr.no_board"), |i| avr::BOARDS[i].name);
+    let before = n.avr_board;
+    ComboBox::from_id_salt("avr-board")
+        .selected_text(shown(n.avr_board))
+        .width(180.0)
+        .height(300.0)
+        .show_ui(ui, |ui| {
+            for b in (0..avr::BOARDS.len()).map(Some).chain([None]) {
+                ui.selectable_value(&mut n.avr_board, b, shown(b));
+            }
+        })
+        .response
+        .labelled_by(l.id)
+        .on_hover_text(tr!("avr.board_hint"));
+    ui.end_row();
+    if n.avr_board != before {
+        match n.avr_board {
+            Some(b) => {
+                n.target = avr::BOARDS[b].target.into();
+                n.avr = avr::BOARDS[b].options();
+            }
+            None => n.avr = avr::Options::for_target(&n.target),
+        }
+    }
+}
+
+/// Grid rows with the clock and the programmer.
+fn avr_options(ui: &mut Ui, chip: &avr::Chip, o: &mut avr::Options) {
+    let l = ui.label(tr!("avr.clock"));
+    ComboBox::from_id_salt("avr-clock")
+        .selected_text(avr::clock_label(o.clock))
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            for c in avr::CLOCKS {
+                ui.selectable_value(&mut o.clock, c, avr::clock_label(c));
+            }
+        })
+        .response
+        .labelled_by(l.id)
+        .on_hover_text(tr!("avr.clock_hint", clock = avr::clock_label(chip.factory_clock())));
+    ui.end_row();
+    ui.label(tr!("avr.programmer"));
+    programmer_combo(ui, chip, o);
+    ui.end_row();
+}
+
+/// The list of programmers that work with the chip. The toolbar has no room for its label.
+pub(crate) fn programmer_combo(ui: &mut Ui, chip: &avr::Chip, o: &mut avr::Options) {
+    let mut id = o.programmer().id;
+    let list = ComboBox::from_id_salt("avr-programmer")
+        .selected_text(o.programmer().name)
+        .width(0.0)
+        .height(360.0)
+        .show_ui(ui, |ui| {
+            for p in avr::PROGRAMMERS.iter().filter(|p| p.suits(chip)) {
+                ui.selectable_value(&mut id, p.id, p.name);
+            }
+        })
+        .response
+        .on_hover_text(tr!("avr.programmer_hint"));
+    ui.ctx().accesskit_node_builder(list.id, |node| node.set_label(tr!("avr.programmer")));
+    if id != o.programmer().id {
+        o.programmer = id.into();
+    }
 }
 
 /// The selected installation, and when there is none, the default one.
@@ -683,6 +792,9 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
             if Family::of_target(&p.target) == Family::Esp8266 && app.default_installation(Family::Esp8266).is_none() {
                 Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("esp8266.import_needs_sdk"));
             }
+            if Family::of_target(&p.target) == Family::Avr && app.default_installation(Family::Avr).is_none() {
+                Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("avr.import_needs_sdk"));
+            }
             ScrollArea::vertical().max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
                 for w in &p.warnings {
                     ui.horizontal(|ui| {
@@ -726,7 +838,12 @@ fn import(app: &mut App, ui: &mut Ui, mut n: Box<Import>) -> Next {
 
 fn idf_manager(app: &mut App, ui: &mut Ui, mut m: IdfManager) -> Next {
     ui.set_width(700.0);
-    title(ui, if m.family == Family::Esp8266 { tr!("esp8266.title") } else { tr!("versions.title") });
+    let name = match m.family {
+        Family::Esp32 => tr!("versions.title"),
+        Family::Esp8266 => tr!("esp8266.title"),
+        Family::Avr => tr!("avr.title"),
+    };
+    title(ui, name);
     let started = idf_page(app, ui, &mut m);
     ui.add_space(8.0);
     if ui.button(tr!("common.close")).clicked() || started { Next::Close } else { Next::Keep(Dialog::Idf(m)) }
@@ -767,15 +884,16 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
         });
     }
     ui.add_space(4.0);
-    let locate = if m.family == Family::Esp8266 { tr!("esp8266.locate") } else { tr!("versions.locate") };
+    let locate = if m.family == Family::Esp32 { tr!("versions.locate") } else { tr!("esp8266.locate") };
     if ui.add(Icon::OPEN.button(locate)).clicked() {
         app.pick(Pick::EspressifRoot, &idf::default_root());
     }
     ui.separator();
-    if m.family == Family::Esp8266 {
-        let install = esp8266_download(app, ui, m);
+    if m.family != Family::Esp32 {
+        let install = sdk_download(app, ui, m);
         if let Some(p) = choose {
-            app.settings.default_esp8266 = Some(p);
+            let default = if m.family == Family::Avr { &mut app.settings.default_avr } else { &mut app.settings.default_esp8266 };
+            *default = Some(p);
             app.save_settings();
         }
         if let Some(i) = forget {
@@ -785,7 +903,7 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
         }
         let root = fix.or_else(|| install.then(|| PathBuf::from(m.root.trim())));
         if let Some(r) = &root {
-            app.esp8266_install(r);
+            app.sdk_install(m.family, r);
         }
         return root.is_some();
     }
@@ -908,10 +1026,11 @@ fn idf_page(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
     false
 }
 
-/// Downloading ESP8266_RTOS_SDK; `true` after “Install” is clicked.
-fn esp8266_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
+/// Downloading ESP8266_RTOS_SDK or the AVR SDK; `true` after “Install” is clicked.
+fn sdk_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
+    let (about, size) = if m.family == Family::Avr { (tr!("avr.about"), tr!("avr.size")) } else { (tr!("esp8266.about"), tr!("esp8266.size")) };
     ui.label(pages::group_title(tr!("esp8266.download_title")));
-    ui.label(tr!("esp8266.about"));
+    ui.label(about);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let l = ui.label(tr!("common.folder"));
@@ -921,13 +1040,13 @@ fn esp8266_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
         }
     });
     let root = Path::new(m.root.trim());
-    if app.family_installs(Family::Esp8266).any(|i| i.is_finished() && esp8266::own_root(&i.path) == Some(root)) {
+    if app.family_installs(m.family).any(|i| i.is_finished() && esp8266::own_root(&i.path) == Some(root)) {
         Icon::CHECK.label(ui, ui.visuals().strong_text_color(), RichText::new(tr!("versions.is_installed")).strong());
         return false;
     }
     let ok = idf::install_root_ok(root);
     if ok {
-        ui.weak(tr!("esp8266.size"));
+        ui.weak(size);
     } else {
         Icon::WARNING.label(ui, ui.visuals().warn_fg_color, tr!("esp8266.bad_folder"));
     }
@@ -936,24 +1055,24 @@ fn esp8266_download(app: &mut App, ui: &mut Ui, m: &mut IdfManager) -> bool {
 
 fn missing_toolchain(app: &mut App, ui: &mut Ui) -> Next {
     let target = app.project.as_ref().map(|p| p.target.clone()).unwrap_or_default();
-    let text = if app.family() == Family::Esp8266 {
-        tr!("esp8266.no_toolchain").to_owned()
-    } else {
-        tr!("repair.toolchain_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""), target = idf::target_label(&target))
+    let text = match app.family() {
+        Family::Esp32 => tr!("repair.toolchain_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""), target = idf::target_label(&target)),
+        Family::Esp8266 => tr!("esp8266.no_toolchain").to_owned(),
+        Family::Avr => tr!("avr.no_toolchain").to_owned(),
     };
     repair(app, ui, Dialog::MissingToolchain, tr!("repair.toolchain_title"), &text, tr!("repair.toolchain_button"))
 }
 
 fn broken_python(app: &mut App, ui: &mut Ui) -> Next {
-    let text = if app.family() == Family::Esp8266 {
-        tr!("esp8266.no_python_env").to_owned()
-    } else {
-        tr!("repair.python_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or(""))
+    let text = match app.family() {
+        Family::Esp32 => tr!("repair.python_text", version = app.installation().map(|i| i.name.as_str()).unwrap_or("")),
+        Family::Esp8266 => tr!("esp8266.no_python_env").to_owned(),
+        Family::Avr => tr!("avr.no_python_env").to_owned(),
     };
     repair(app, ui, Dialog::BrokenPython, tr!("repair.python_title"), &text, tr!("repair.python_button"))
 }
 
-/// The window of an installation fault that `eim fix` or the ESP8266 installer removes.
+/// The window of an installation fault that `eim fix` or the installer of the SDK removes.
 fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fix: &str) -> Next {
     ui.set_width(480.0);
     title(ui, name);
@@ -965,7 +1084,7 @@ fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fi
         if let Some(root) = inst.as_ref().and_then(|i| esp8266::own_root(&i.path))
             && ui.button(tr!("versions.repair")).clicked()
         {
-            app.esp8266_install(root);
+            app.sdk_install(app.family(), root);
             next = Next::Close;
         }
         if let Some(i) = inst.as_ref().filter(|i| i.is_managed() && app.eim.is_some())
@@ -974,7 +1093,11 @@ fn repair(app: &mut App, ui: &mut Ui, dialog: Dialog, name: &str, text: &str, fi
             app.eim_fix(&i.path);
             next = Next::Close;
         }
-        let versions = if app.family() == Family::Esp8266 { tr!("esp8266.versions") } else { tr!("repair.versions") };
+        let versions = match app.family() {
+            Family::Esp32 => tr!("repair.versions"),
+            Family::Esp8266 => tr!("esp8266.versions"),
+            Family::Avr => tr!("avr.title"),
+        };
         if ui.button(versions).clicked() {
             app.sdk_dialog(app.family());
         }
@@ -1063,6 +1186,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 button(ui, SettingsPage::Ai);
                 button(ui, SettingsPage::Esp);
                 button(ui, SettingsPage::Esp8266);
+                button(ui, SettingsPage::Avr);
                 if editor {
                     w.editor_open = !w.editor_open;
                     if w.editor_open && !w.page.in_editor() {
@@ -1094,7 +1218,7 @@ fn settings(app: &mut App, ui: &mut Ui, mut w: Box<SettingsWindow>) -> Next {
                 SettingsPage::Shortcuts => {}
                 SettingsPage::Terminal => pages::terminal(ui, &mut w.options, &app.fonts),
                 SettingsPage::Ai => crate::ai::page(ui, &mut w.options.ai),
-                SettingsPage::Esp | SettingsPage::Esp8266 => {
+                SettingsPage::Esp | SettingsPage::Esp8266 | SettingsPage::Avr => {
                     let started = idf_page(app, ui, w.manager());
                     // The window makes way for the console, but not at the cost of unsaved changes.
                     done |= started && with_options(&app.settings, &w.options) == app.settings;
@@ -1178,7 +1302,7 @@ fn general_page(app: &mut App, ui: &mut Ui, s: &mut Settings) {
 /// The page header with a button that restores the default values of this page only.
 fn page_header(ui: &mut Ui, page: SettingsPage, s: &mut Settings) {
     // These pages manage versions and have no default values.
-    if matches!(page, SettingsPage::Esp | SettingsPage::Esp8266) {
+    if matches!(page, SettingsPage::Esp | SettingsPage::Esp8266 | SettingsPage::Avr) {
         return;
     }
     ui.horizontal(|ui| {
@@ -1241,14 +1365,31 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
             }
         });
         ui.end_row();
+        let mut options = (family == Family::Avr).then(|| p.avr());
+        if let (Some(o), Some(chip)) = (&mut options, avr::find_chip(&p.target)) {
+            avr_options(ui, chip, o);
+        }
+        // A USB programmer sets its speed itself.
+        let no_speed = options.as_ref().is_some_and(|o| !o.programmer().port);
+        if options.is_some() {
+            p.avr = options;
+        }
         for (label, v, monitor) in [(tr!("project_settings.flash_baud"), &mut p.flash_baud, false), (tr!("project_settings.monitor_baud"), &mut p.monitor_baud, true)] {
+            if no_speed && !monitor {
+                continue;
+            }
             ui.label(label);
             ComboBox::from_id_salt(label)
                 .selected_text(if *v == 0 { tr!("project_settings.default_baud").into() } else { v.to_string() })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(v, 0, tr!("project_settings.default_baud"));
-                    for b in [9600, 57_600, 74_880, 115_200, 230_400, 460_800, 921_600, 1_500_000, 2_000_000] {
-                        if family == Family::Esp32 || !monitor || esp8266::MONITOR_BAUDS.contains(&b) {
+                    let bauds: &[u32] = if family == Family::Avr {
+                        &[1200, 2400, 4800, 9600, 19_200, 38_400, 57_600, 115_200, 250_000, 500_000, 1_000_000]
+                    } else {
+                        &[9600, 57_600, 74_880, 115_200, 230_400, 460_800, 921_600, 1_500_000, 2_000_000]
+                    };
+                    for b in bauds.iter().copied() {
+                        if family != Family::Esp8266 || !monitor || esp8266::MONITOR_BAUDS.contains(&b) {
                             ui.selectable_value(v, b, b.to_string());
                         }
                     }
@@ -1259,6 +1400,10 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
             ui.label(tr!("debug.link"));
             crate::debug_ui::link_combo(ui, app.env.as_ref(), &p.target, &mut p.debug);
             ui.end_row();
+        }
+        // AVR programs are always optimized for size, because otherwise the functions from <util/delay.h> do not keep the time.
+        if family == Family::Avr {
+            return;
         }
         ui.label(tr!("project_settings.mode"));
         ui.horizontal(|ui| {
@@ -1284,12 +1429,19 @@ fn project_settings(app: &mut App, ui: &mut Ui, mut p: Box<Project>) -> Next {
         Some(true) => {
             if let Some(cur) = &mut app.project {
                 let reload = cur.idf_path != p.idf_path;
+                // The clock is a compiler option.
+                let configure = p.avr.as_ref().is_some_and(|o| o.clock != cur.avr().clock);
+                cur.avr = p.avr;
                 (cur.name, cur.idf_path) = (p.name, p.idf_path);
                 cur.debug = p.debug;
                 (cur.flash_baud, cur.monitor_baud, cur.idf_args) = (p.flash_baud, p.monitor_baud, p.idf_args);
                 app.store_project();
                 if reload {
                     app.load_env();
+                }
+                // While another task is running, the next build notices the change itself.
+                if configure && !reload && app.env.is_some() && !app.task_running() {
+                    app.configure();
                 }
             }
             Next::Close
@@ -1374,7 +1526,7 @@ pub fn show_created(app: &mut App, dir: &Path, files: &[PathBuf]) {
 pub fn create_cmake(app: &mut App, dir: &Path) {
     let project = app.project.as_ref().filter(|p| p.dir() == dir).map(|p| p.name.clone());
     app.tree_cache.clear();
-    match new_item::create_cmake(dir, project.as_deref()) {
+    match new_item::create_cmake(dir, project.as_deref(), app.family()) {
         Ok(path) => show_created(app, dir, &[path]),
         Err(e) => app.toast(e, true),
     }
@@ -1447,8 +1599,8 @@ fn run_prompt(app: &mut App, what: &Prompt, name: &str) -> Result<(), String> {
             let dir = app.dir().join("components");
             std::fs::create_dir_all(&dir).map_err(io)?;
             app.expanded.insert(dir);
-            if app.family() == Family::Esp8266 {
-                let file = esp8266::create_component(&app.dir().join("components"), name)?;
+            if app.family() != Family::Esp32 {
+                let file = esp8266::create_component(&app.dir().join("components"), name, app.family())?;
                 app.tree_cache.clear();
                 app.open_file(&file);
                 return Ok(());

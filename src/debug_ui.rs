@@ -29,9 +29,9 @@ pub fn link_combo(ui: &mut Ui, env: Option<&Env>, target: &str, link: &mut Strin
 }
 
 impl App {
-    /// ESP8266_RTOS_SDK has only a stub that answers GDB after a crash: without breakpoints, steps and resuming.
+    /// ESP8266_RTOS_SDK has only a stub that answers GDB after a crash: without breakpoints, steps and resuming. For AVR there is no debugger.
     pub(crate) fn can_debug(&self) -> bool {
-        self.family() != Family::Esp8266
+        self.family() == Family::Esp32
     }
 
     /// Whether a debugger command makes sense now.
@@ -42,7 +42,7 @@ impl App {
             Command::Debug => self.can_debug() && (self.debug.is_none() || steps),
             Command::DebugPause => state == Some(State::Running),
             Command::DebugStop => state.is_some_and(|s| s != State::Ending),
-            Command::ToggleBreak => self.doc().is_some_and(|d| crate::symbols::is_code(&d.path)),
+            Command::ToggleBreak => self.family() != Family::Avr && self.doc().is_some_and(|d| crate::symbols::is_code(&d.path)),
             _ => steps,
         }
     }

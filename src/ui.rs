@@ -6,6 +6,7 @@ use crate::dialogs::{self, Dialog};
 use crate::editor::{self, Action, Conflict, severity_color};
 use crate::git_ui;
 use crate::icons::Icon;
+use crate::avr;
 use crate::idf::{self, Family};
 use crate::new_item::{self, Kind};
 use crate::recent::{self, RowAction};
@@ -699,6 +700,9 @@ impl App {
                     (Tab::Debug, "Debug"),
                     (Tab::Ai, "AI"),
                 ] {
+                    if tab == Tab::Debug && self.family() == Family::Avr {
+                        continue;
+                    }
                     let mut on = self.tab_open(tab);
                     if !ui.checkbox(&mut on, label).clicked() {
                         continue;
@@ -727,14 +731,20 @@ impl App {
                 if item(ui, true, tr!("menu.configure"), "") {
                     self.configure();
                 }
-                if item(ui, true, "MenuConfig", "") {
-                    self.idf(TaskKind::Menuconfig, "MenuConfig", &["menuconfig"]);
-                }
-                if item(ui, true, tr!("partitions.title"), "") {
-                    self.partitions_dialog();
-                }
-                ui.separator();
                 let family = self.family();
+                // These chips have neither sdkconfig nor partitions.
+                let avr = self.project.as_ref().filter(|_| family == Family::Avr).map(crate::project::Project::avr);
+                if avr.is_none() {
+                    if item(ui, true, "MenuConfig", "") {
+                        self.idf(TaskKind::Menuconfig, "MenuConfig", &["menuconfig"]);
+                    }
+                    if item(ui, true, tr!("partitions.title"), "") {
+                        self.partitions_dialog();
+                    }
+                }
+                // A bootloader cannot do everything that a separate programmer can.
+                let possible = |command: &str| avr.as_ref().is_none_or(|o| !avr::needs_programmer(command) || !o.programmer().bootloader);
+                ui.separator();
                 // Without irreversible commands (writing eFuse, keys) and those that require parameters.
                 for (group, kind, commands) in [
                     (tr!("menu.build_part"), TaskKind::Build, &[
@@ -746,6 +756,7 @@ impl App {
                         (tr!("menu.part_app"), "app-flash", ""),
                         (tr!("menu.part_bootloader"), "bootloader-flash", ""),
                         (tr!("menu.part_partitions"), "partition-table-flash", ""),
+                        ("EEPROM", "eeprom-flash", tr!("avr.eeprom_hint")),
                     ]),
                     (tr!("menu.size"), TaskKind::Other, &[
                         (tr!("menu.size_total"), "size", ""),
@@ -758,6 +769,7 @@ impl App {
                         (tr!("menu.save_defconfig"), "save-defconfig", tr!("menu.save_defconfig_hint")),
                     ]),
                     (tr!("menu.diagnostics"), TaskKind::Other, &[
+                        (tr!("avr.fuses"), "fuses", tr!("avr.fuses_hint")),
                         (tr!("menu.efuse"), "efuse-summary", tr!("menu.efuse_hint")),
                         (tr!("menu.coredump"), "coredump-info", tr!("menu.coredump_hint")),
                         (tr!("menu.read_ota"), "read-otadata", ""),
@@ -765,7 +777,7 @@ impl App {
                         (tr!("menu.diag"), "diag", tr!("menu.diag_hint")),
                     ]),
                 ] {
-                    let commands: Vec<_> = commands.iter().filter_map(|(n, c, h)| Some((n, c, family.command(c)?, h))).collect();
+                    let commands: Vec<_> = commands.iter().filter(|(_, c, _)| possible(c)).filter_map(|(n, c, h)| Some((n, c, family.command(c)?, h))).collect();
                     if commands.is_empty() {
                         continue;
                     }
@@ -782,9 +794,14 @@ impl App {
                         }
                     });
                 }
-                if item(ui, true, if family == Family::Esp8266 { tr!("esp8266.docs") } else { tr!("menu.docs") }, "") {
-                    if family == Family::Esp8266 {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(crate::esp8266::DOCS));
+                let (docs, page) = match family {
+                    Family::Esp32 => (tr!("menu.docs"), None),
+                    Family::Esp8266 => (tr!("esp8266.docs"), Some(crate::esp8266::DOCS)),
+                    Family::Avr => (tr!("avr.docs"), Some(avr::DOCS)),
+                };
+                if item(ui, true, docs, "") {
+                    if let Some(page) = page {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                         return;
                     }
                     self.idf(TaskKind::Other, tr!("menu.docs"), &["docs"]);
@@ -796,7 +813,7 @@ impl App {
                 if item(ui, true, tr!("menu.fullclean"), "") {
                     self.idf(TaskKind::Other, tr!("task.fullclean"), &["fullclean"]);
                 }
-                if item(ui, true, tr!("menu.erase_flash"), "") {
+                if possible("erase-flash") && item(ui, true, tr!("menu.erase_flash"), "") {
                     self.dialog = Some(Dialog::EraseFlash);
                 }
                 ui.separator();
@@ -823,7 +840,9 @@ impl App {
                     self.dialog = self.project.clone().map(|p| Dialog::Project(Box::new(p)));
                 }
             });
-            ui.menu_button("Debug", |ui| self.debug_menu(ui));
+            if self.family() != Family::Avr {
+                ui.menu_button("Debug", |ui| self.debug_menu(ui));
+            }
             ui.menu_button("Git", |ui| self.git_menu(ui));
             ui.menu_button(tr!("menu.help"), |ui| self.help_menu(ui));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -884,29 +903,32 @@ impl App {
             };
             let run = Button::new((Icon::PLAY.mark_atom(Color32::WHITE), RichText::new(tr!("toolbar.run")).color(Color32::WHITE))).gap(crate::icons::GAP).fill(ACCENT);
             let run = ui.add_enabled(free, run).on_hover_text(hint(tr!("toolbar.run_hint"), Command::RunAll));
+            let avr = p.family() == Family::Avr;
+            let tool = if avr { "avr.py" } else { "idf.py" };
             if run.clicked() {
                 self.run_all();
             }
-            if ui.add_enabled(free, Icon::BUILD.button(tr!("toolbar.build"))).on_hover_text(hint("idf.py build", Command::Build)).clicked() {
+            if ui.add_enabled(free, Icon::BUILD.button(tr!("toolbar.build"))).on_hover_text(hint(&format!("{tool} build"), Command::Build)).clicked() {
                 self.build();
             }
-            if ui.add_enabled(free, Icon::DOWNLOAD.button(tr!("toolbar.flash"))).on_hover_text(hint("idf.py flash", Command::Flash)).clicked() {
+            if ui.add_enabled(free, Icon::DOWNLOAD.button(tr!("toolbar.flash"))).on_hover_text(hint(&format!("{tool} flash"), Command::Flash)).clicked() {
                 self.flash();
             }
-            let monitor = ui.add_enabled(free, Icon::MONITOR.button(tr!("toolbar.monitor"))).on_hover_text(hint(tr!("toolbar.monitor_hint"), Command::Monitor));
+            let monitor = ui.add_enabled(free, Icon::MONITOR.button(tr!("toolbar.monitor"))).on_hover_text(hint(if avr { tr!("avr.monitor_hint") } else { tr!("toolbar.monitor_hint") }, Command::Monitor));
             if monitor.clicked() {
                 self.monitor();
             }
             if ui.add_enabled(self.can_reset(), Icon::RESET.button(tr!("toolbar.reset"))).on_hover_text(hint(tr!("toolbar.reset_hint"), Command::Reset)).clicked() {
                 self.reset_board();
             }
-            if ui.add_enabled(free && self.can_debug(), Icon::DEBUG.button(tr!("debug.start")))
+            // These chips have neither a debugger nor sdkconfig.
+            if !avr && ui.add_enabled(free && self.can_debug(), Icon::DEBUG.button(tr!("debug.start")))
                 .on_hover_text(hint(tr!("debug.start_hint"), Command::Debug))
                 .on_disabled_hover_text(if self.can_debug() { tr!("debug.start_hint") } else { tr!("esp8266.no_debugger") })
                 .clicked() {
                 self.debug();
             }
-            if ui.add_enabled(free, Icon::SETTINGS.button("MenuConfig")).on_hover_text(tr!("toolbar.menuconfig_hint")).clicked() {
+            if !avr && ui.add_enabled(free, Icon::SETTINGS.button("MenuConfig")).on_hover_text(tr!("toolbar.menuconfig_hint")).clicked() {
                 self.idf(TaskKind::Menuconfig, "MenuConfig", &["menuconfig"]);
             }
             if ui.add_enabled(busy || debugging, Icon::STOP.button(tr!("toolbar.stop"))).clicked() {
@@ -921,7 +943,7 @@ impl App {
                     // The chips are read from a file of the SDK, so only when the list is open.
                     let mut targets = self.installation().map(|i| idf::targets(&i.path)).unwrap_or_default();
                     // The other family is at the end, if its SDK is installed.
-                    for f in Family::ALL.into_iter().filter(|f| *f != p.family()) {
+                    for f in Family::ALL.into_iter().filter(|f| *f != p.family() && f.compatible(p.family())) {
                         targets.extend(self.default_installation(f).map(|i| idf::targets(&i.path)).unwrap_or_default());
                     }
                     for (t, preview) in targets {
@@ -952,6 +974,9 @@ impl App {
                         ui.selectable_value(&mut port, x.clone(), x);
                     }
                 });
+            if avr {
+                self.programmer_combo(ui, &p, free);
+            }
             // When the Git buttons do not fit in the row, all of them move to the next one.
             let git_id = id.with("git");
             let git_width = ui.data(|d| d.get_temp::<f32>(git_id)).unwrap_or(0.0);
@@ -988,6 +1013,19 @@ impl App {
                 self.store_project();
             }
         });
+    }
+
+    /// The choice of the way to flash an AVR chip: only those that work with it.
+    fn programmer_combo(&mut self, ui: &mut Ui, p: &crate::project::Project, free: bool) {
+        let Some(chip) = avr::find_chip(&p.target) else { return };
+        let (mut options, before) = (p.avr(), p.avr());
+        ui.add_enabled_ui(free, |ui| dialogs::programmer_combo(ui, chip, &mut options));
+        if options != before {
+            if let Some(p) = &mut self.project {
+                p.avr = Some(options);
+            }
+            self.store_project();
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -1030,7 +1068,12 @@ impl App {
                 let name = self.installation().map(|i| format!("{} {}", i.family().sdk_name(), i.name));
                 if let Some(e) = self.env_error.clone() {
                     let color = ui.visuals().error_fg_color;
-                    let problem = Button::new((Icon::WARNING.mark_atom(color), RichText::new(if self.family() == Family::Esp8266 { tr!("esp8266.problem") } else { tr!("status.idf_problem") }).color(color))).gap(crate::icons::GAP);
+                    let problem = match self.family() {
+                        Family::Esp32 => tr!("status.idf_problem"),
+                        Family::Esp8266 => tr!("esp8266.problem"),
+                        Family::Avr => tr!("avr.problem"),
+                    };
+                    let problem = Button::new((Icon::WARNING.mark_atom(color), RichText::new(problem).color(color))).gap(crate::icons::GAP);
                     if ui.add(problem).on_hover_text(e).clicked() {
                         self.sdk_dialog(self.family());
                     }
@@ -1115,8 +1158,13 @@ impl App {
             (s.button_padding, s.interact_size.y, s.item_spacing.y) = (vec2(8.0, 1.0), 18.0, 1.0);
             // The project node is not a directory, so in `expanded` it is marked by the `.ccsproj` file.
             if self.tree_root(ui, &file, &name, 0, None) {
+                let sdk = |idf: &Path| match Family::of_sdk(idf) {
+                    Family::Esp32 => "esp-idf",
+                    Family::Esp8266 => "esp8266-rtos-sdk",
+                    Family::Avr => "avr-sdk",
+                };
                 if let Some(idf) = idf
-                    && self.tree_root(ui, &idf, if Family::of_sdk(&idf) == Family::Esp8266 { "esp8266-rtos-sdk" } else { "esp-idf" }, 1, Some(false))
+                    && self.tree_root(ui, &idf, sdk(&idf), 1, Some(false))
                 {
                     self.tree_dir(ui, &idf, 2, false);
                 }
@@ -1990,7 +2038,7 @@ impl App {
     }
 
     pub fn new_project(&mut self, family: Family) {
-        self.dialog = Some(Dialog::NewProject(dialogs::NewProject::new(self, family)));
+        self.dialog = Some(Dialog::NewProject(Box::new(dialogs::NewProject::new(self, family))));
     }
 
     pub fn settings_dialog(&mut self) {

@@ -1618,7 +1618,7 @@ fn every_dialog_closes_with_x() {
     std::fs::write(&file, "").unwrap();
     let app = h.state();
     let dialogs = vec![
-        Dialog::NewProject(NewProject::new(app, Family::Esp32)),
+        Dialog::NewProject(Box::new(NewProject::new(app, Family::Esp32))),
         Dialog::Import(Box::new(Import::new(app))),
         Dialog::Idf(Default::default()),
         Dialog::Settings(Box::new(SettingsWindow::new(app))),
@@ -7241,7 +7241,7 @@ fn esp8266_builds(name: &str, kind: &str) {
     // Release mode and the monitor speed go to `sdkconfig`, and a new component is built.
     controller_code_studio::project::set_release_in_args(&mut h.state_mut().project.as_mut().unwrap().idf_args, true);
     let dir = h.state().dir();
-    controller_code_studio::esp8266::create_component(&dir.join("components"), "my-led").unwrap();
+    controller_code_studio::esp8266::create_component(&dir.join("components"), "my-led", Family::Esp8266).unwrap();
     controller_code_studio::esp8266::set_monitor_baud(&dir, 115_200).unwrap();
     h.state_mut().idf(TaskKind::Build, "build", &["reconfigure", "build"]);
     finish_task(&mut h, "release");
@@ -7341,10 +7341,433 @@ fn esp8266_online_install() {
     std::fs::remove_dir_all(root.join("tools/xtensa-lx106-elf")).unwrap();
     std::fs::remove_dir_all(root.join("venv")).unwrap();
     std::fs::remove_file(sdk.path.join("tools/idf.py")).unwrap();
-    h.state_mut().esp8266_install(&root);
+    h.state_mut().sdk_install(Family::Esp8266, &root);
     finish_task(&mut h, "repair");
     let env = controller_code_studio::idf::load_env(&sdk).unwrap();
     assert!(env.has_toolchain("esp8266") && env.has_python() && env.find("clangd").is_some() && sdk.path.join("tools/idf.py").is_file());
+}
+
+// ---------------------------------------------------------------- AVR
+
+/// A program with the AVR SDK files and fake tools: enough for the interface, without a compiler.
+fn with_fake_avr(t: &Path) -> H {
+    use controller_code_studio::avr;
+    let root = t.join("avr");
+    avr::installer(&root).unwrap();
+    std::fs::write(root.join("ccs-install.json"), r#"{"status": "finished"}"#).unwrap();
+    let cfg = t.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [root], "default_avr": root.join(avr::SDK)}).to_string()).unwrap();
+    let mut h = harness(&cfg);
+    wait(&mut h, "installations", 20, |h| h.state().default_installation(Family::Avr).is_some());
+    h
+}
+
+fn new_avr_project(h: &mut H, parent: &Path, name: &str, kind: &str, board: &str) {
+    use controller_code_studio::dialogs::Dialog;
+    h.state_mut().new_project(Family::Avr);
+    h.run_steps(4);
+    h.get_by_label(kind).click();
+    h.run_steps(2);
+    h.get_by_label("Board").click();
+    h.run_steps(3);
+    h.query_all_by_label(board).last().unwrap().click();
+    h.run_steps(3);
+    if let Some(Dialog::NewProject(n)) = &mut h.state_mut().dialog {
+        n.name = name.into();
+        n.parent = parent.display().to_string();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn avr_is_after_the_other_families() {
+    use controller_code_studio::{dialogs::Dialog, project::Project};
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_fake_avr(t.path());
+    for menu in ["New project", "Tools"] {
+        h.get_by_label_contains(menu).click();
+        h.run_steps(5);
+        let tops = ["ESP32", "ESP8266", "AVR"].map(|n| h.get_by_label(n).rect().top());
+        assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+        shot(&mut h, &format!("avr-{menu}"));
+        if menu == "New project" {
+            h.key_press(Key::Escape);
+            h.run_steps(5);
+        }
+    }
+    h.get_by_label("AVR").click();
+    h.run_steps(5);
+    if let Some(Dialog::Idf(m)) = &mut h.state_mut().dialog {
+        m.root = t.path().join("free").display().to_string();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("GCC 7.3.0").is_some() && h.query_by_label("Install").is_some());
+    shot(&mut h, "avr-versions");
+    h.state_mut().dialog = None;
+
+    new_avr_project(&mut h, t.path(), "uno", "Empty C project", "Arduino Uno");
+    shot(&mut h, "avr-new-uno");
+    h.get_by_label("Create project").click();
+    h.run_steps(3);
+    let p = h.state().project.clone().unwrap();
+    assert_eq!((p.target.as_str(), p.avr().programmer.as_str(), p.avr().clock), ("atmega328p", "arduino", 16_000_000));
+    assert_eq!(Project::open(p.dir()).unwrap().avr, p.avr);
+    assert!(h.state().docs[0].text.contains("#define LED PB5") && read(p.dir().join("CMakeLists.txt")).contains("AVR_SDK_PATH"));
+    wait(&mut h, "environment", 30, |h| !h.state().env_loading && !h.state().task_running());
+    h.state_mut().dialog = None;
+    h.state_mut().toasts.clear();
+
+    // Commands of ESP chips are hidden, and a bootloader cannot do what a separate programmer can.
+    for size in [controller_code_studio::ui::MIN_WINDOW_SIZE, [1400.0, 900.0]] {
+        h.set_size(size.into());
+        h.run_steps(5);
+        for hidden in ["MenuConfig", "Debug"] {
+            assert!(h.query_all_by_label(hidden).next().is_none(), "{hidden}");
+        }
+        shot(&mut h, &format!("avr-project-{}", size[0]));
+        let (first, last) = (h.get_by_label("Run").rect(), h.get_by_value("Arduino (USB)").rect());
+        assert!((first.center().y - last.center().y).abs() < 4.0 && last.right() <= size[0], "{first:?} {last:?}");
+    }
+    let menu = |h: &mut H| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Project").click();
+        h.run_steps(3);
+    };
+    menu(&mut h);
+    shot(&mut h, "avr-menu-uno");
+    for hidden in ["MenuConfig", "Partition", "Build part", "Flash part", "Export", "Diagnostics", "Erase"] {
+        assert!(h.query_all_by_label_contains(hidden).next().is_none(), "{hidden}");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_value("Arduino (USB)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Digispark (USB)").is_none());
+    shot(&mut h, "avr-programmers");
+    h.get_by_label("USBasp").click();
+    h.run_steps(3);
+    assert_eq!(h.state().project.as_ref().unwrap().avr().programmer, "usbasp");
+    menu(&mut h);
+    shot(&mut h, "avr-menu-usbasp");
+    for shown in ["Flash part", "Diagnostics", "Erase"] {
+        assert!(h.query_all_by_label_contains(shown).next().is_some(), "{shown}");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // The Arduino bootloader is not in another chip, and its clock is different too.
+    h.state_mut().project.as_mut().unwrap().avr.as_mut().unwrap().programmer = "arduino".into();
+    h.state_mut().set_target("attiny85");
+    let o = h.state().project.as_ref().unwrap().avr();
+    assert_eq!((o.programmer.as_str(), o.clock), ("usbasp", 1_000_000));
+    h.state_mut().stop_task();
+    h.state_mut().dialog = None;
+    let p = h.state().project.clone().unwrap();
+    h.state_mut().dialog = Some(Dialog::Project(Box::new(p)));
+    h.run_steps(3);
+    shot(&mut h, "avr-project-settings");
+    assert!(h.query_by_label("Flash speed").is_none() && h.query_by_label("Build mode").is_none() && h.query_by_label("Clock").is_some());
+    h.state_mut().dialog = Some(Dialog::FlashFile(Box::new(controller_code_studio::flash_file::Window::new(h.state()))));
+    h.run_steps(3);
+    shot(&mut h, "avr-flash-file");
+    assert!(h.query_by_label("Address in flash").is_none());
+    h.state_mut().dialog = None;
+    let path = h.state().docs[0].path.clone();
+    h.state_mut().toggle_break(&path, 3);
+    h.state_mut().debug();
+    assert!(h.state().breaks.is_empty() && h.state().debug.is_none());
+
+    new_avr_project(&mut h, t.path(), "tiny", "Empty C++ project", "Chip only, without a board");
+    shot(&mut h, "avr-new-chip");
+    if let Some(Dialog::NewProject(n)) = &h.state().dialog {
+        assert_eq!((n.avr.programmer.as_str(), n.avr.clock), ("usbasp", 1_000_000));
+    }
+    h.state_mut().dialog = None;
+    h.state_mut().settings_dialog();
+    h.run_steps(4);
+    h.query_all_by_label("AVR").last().expect("the page on the list").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("GCC 7.3.0").is_some());
+    shot(&mut h, "avr-settings");
+}
+
+/// The folder with the AVR SDK installed by the program: the variable `CCS_AVR` or the default one.
+fn avr_root() -> PathBuf {
+    std::env::var_os("CCS_AVR").map_or_else(controller_code_studio::avr::default_root, PathBuf::from)
+}
+
+fn with_avr(t: &Path, name: &str, kind: &str, board: &str) -> H {
+    let cfg = t.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("settings.json"), serde_json::json!({"language": "en", "idf_roots": [avr_root()]}).to_string()).unwrap();
+    let mut h = harness(&cfg);
+    wait(&mut h, "installations", 20, |h| h.state().default_installation(Family::Avr).is_some());
+    new_avr_project(&mut h, t, name, kind, board);
+    h.get_by_label("Create project").click();
+    h.run_steps(2);
+    wait(&mut h, "configuration", 60, |h| h.state().configured() && !h.state().task_running());
+    wait(&mut h, "clangd", 30, |h| h.state().lsp.is_some());
+    h
+}
+
+fn avr_builds(name: &str, kind: &str, board: &str) {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_avr(t.path(), name, kind, board);
+    let good = h.state().docs[0].text.clone();
+    h.state_mut().docs[0].set_text(good.replace("    while (1)", "    missing_function();\n    while (1)"));
+    wait(&mut h, "analysis", 40, |h| h.state().docs[0].diagnostics.iter().any(|d| d.message.contains("missing_function")));
+    assert_eq!(h.state().docs[0].diagnostics.len(), 1, "{:?}", h.state().docs[0].diagnostics);
+    h.state_mut().docs[0].set_text(good);
+    wait(&mut h, "no problems", 40, |h| h.state().docs[0].diagnostics.is_empty());
+    h.key_press(Key::F7);
+    h.run_steps(2);
+    finish_task(&mut h, "building");
+    wait(&mut h, "program size", 20, |h| h.state().size.is_some());
+    let size = &h.state().size.as_ref().unwrap().now;
+    assert_eq!(size.regions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Flash", "RAM"]);
+    assert!(size.regions[0].used > 100 && size.regions.iter().all(|r| r.used < r.total), "{size:?}");
+    h.run_steps(3);
+    shot(&mut h, &format!("avr-built-{name}"));
+    let dir = h.state().dir();
+    assert_eq!(controller_code_studio::flash_file::built_app(&dir), Some(dir.join(format!("build/{name}.hex"))));
+
+    // A new component and a new clock are built.
+    controller_code_studio::esp8266::create_component(&dir.join("components"), "my-led", Family::Avr).unwrap();
+    h.state_mut().project.as_mut().unwrap().avr.as_mut().unwrap().clock = 12_000_000;
+    for command in ["build", "size", "size-files"] {
+        h.state_mut().idf(TaskKind::Other, command, &[command]);
+        finish_task(&mut h, command);
+    }
+    let db = read(dir.join("build/compile_commands.json"));
+    assert!(db.contains("my-led.c") && db.contains("-DF_CPU=12000000UL") && !db.contains("-DF_CPU=16"));
+
+    // An error in the code is on the list of problems.
+    let main = h.state().docs[0].path.clone();
+    let text = read(&main);
+    h.state_mut().docs[0].set_text(text.replace("DDRB", "WRONG"));
+    h.state_mut().build();
+    wait(&mut h, "a failed build", 60, |h| !h.state().task_running() && !h.state().build_problems.is_empty());
+    assert!(h.state().build_problems.iter().any(|p| p.file == main && p.message.contains("WRONG")), "{:?}", h.state().build_problems.len());
+    h.state_mut().docs[0].set_text(text);
+    h.state_mut().build();
+    finish_task(&mut h, "the corrected program");
+
+    // AVRDUDE has a programmer that only pretends to write.
+    let p = h.state().project.clone().unwrap();
+    let env = h.state().env.clone().unwrap();
+    for command in ["flash", "fuses", "erase-flash"] {
+        let mut argv = env.idf_py().unwrap();
+        argv.extend(p.avr().args(&p.target));
+        argv.extend(["--programmer", "dryrun", command].map(str::to_owned));
+        h.state_mut().start_task(TaskKind::Flash, command, argv, dir.clone());
+        finish_task(&mut h, command);
+    }
+}
+
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_c_project_builds() {
+    avr_builds("plain", "Empty C project", "Arduino Uno");
+}
+
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_cpp_project_builds() {
+    avr_builds("plus", "Empty C++ project", "Digispark");
+}
+
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_templates_compile() {
+    use controller_code_studio::{highlight::Lang, snippets, style::CodeStyle};
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_avr(t.path(), "templates", "Empty C++ project", "Arduino Uno");
+    let main = h.state().dir().join("main");
+    let mut keys = vec![];
+    for name in ["templates_c.c", "templates_cpp.cpp"] {
+        let mut text = String::from("#include <stdint.h>\n\n/*file*/\n\nvoid NAME(void)\n{\n    int count = 3, condition = 0;\n/*body*/\n}\n")
+            .replace("NAME", name.split('.').next().unwrap());
+        for marker in ["/*file*/", "/*body*/"] {
+            let list = snippets::available(&text, Lang::C, text.find(marker).unwrap(), Family::Avr).unwrap().1;
+            for s in list {
+                let at = text.find(marker).unwrap();
+                text.insert_str(at, s.key);
+                s.insert(&mut text, at..at + s.key.len(), &CodeStyle::default());
+                text = text.replacen(marker, &format!("\n\n{marker}"), 1);
+                text = text.replacen("} name_t;", &format!("}} {}_t;", s.key), 1).replacen("typedef struct {\n    \n", "typedef struct {\n    int a;\n", 1).replace("(value)", "(count)");
+                keys.push(s.key);
+            }
+        }
+        // Both files are in one program, so each handles another interrupt.
+        std::fs::write(main.join(name), if name.ends_with(".c") { text } else { text.replace("INT0_vect", "INT1_vect") }).unwrap();
+    }
+    assert!(keys.contains(&"watchdog") && !keys.contains(&"wifi") && keys.iter().filter(|k| **k == "delay").count() == 2, "{keys:?}");
+    let cmake = main.join("CMakeLists.txt");
+    std::fs::write(&cmake, read(&cmake).replacen("\"main.cpp\"", "\"main.cpp\"\n    \"templates_c.c\"\n    \"templates_cpp.cpp\"", 1)).unwrap();
+    h.state_mut().build();
+    finish_task(&mut h, "building the templates");
+    let log = h.state().task.as_ref().unwrap().term.text();
+    let found: Vec<_> = log.lines().filter(|l| l.contains("warning") && !l.contains("-Wunused")).collect();
+    let built = h.state().dir().join("build/parts/main/CMakeFiles/component_main.dir/templates_cpp.cpp.obj");
+    assert!(found.is_empty() && built.is_file(), "{found:#?}\n{log}");
+}
+
+/// The whole way of the “Run” button with a pretended board: building, flashing at the second speed and the monitor.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_runs_on_a_pretended_arduino() {
+    use std::io::BufRead;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_avr(t.path(), "run", "Empty C project", "Arduino Nano");
+    let mut board = std::process::Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/avr/fake_arduino.py"))
+        .stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut port = String::new();
+    std::io::BufReader::new(board.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    h.state_mut().project.as_mut().unwrap().port = port.trim().into();
+    h.key_press(Key::F5);
+    wait(&mut h, "a text from the board", 60, |h| h.state().task.as_ref().is_some_and(|t| t.kind == TaskKind::Monitor && t.term.text().contains("hello from the board")));
+    shot(&mut h, "avr-run");
+    h.state_mut().stop_task();
+    wait(&mut h, "the end of the monitor", 20, |h| !h.state().task_running());
+
+    // A ready file goes the same way, without building, and a wrong chip stops before writing.
+    let hex = h.state().dir().join("build/run.hex");
+    assert!(h.state_mut().flash_avr_file(&hex, false));
+    finish_task(&mut h, "flashing a file");
+    let p = h.state_mut().project.as_mut().unwrap();
+    p.target = "atmega168p".into();
+    assert!(h.state_mut().flash_avr_file(&hex, false));
+    wait(&mut h, "another chip", 60, |h| !h.state().task_running());
+    let text = h.state().task.as_ref().unwrap().term.text();
+    assert!(h.state().task.as_ref().unwrap().term.exit_code() != Some(0) && text.contains("another chip"), "{text}");
+    board.kill().unwrap();
+    board.wait().unwrap();
+}
+
+/// A real Arduino Nano or Uno: flashing, the monitor in both directions, the reset and the protection against a wrong chip.
+#[test]
+#[ignore = "requires the AVR SDK and a connected Arduino Nano or Uno; overwrites its program"]
+fn hardware_on_arduino_nano() {
+    const PROGRAM: &str = r#"#include <avr/io.h>
+#include <util/delay.h>
+#include <util/setbaud.h>
+
+static void put(char c)
+{
+    while (!(UCSR0A & _BV(UDRE0))) {
+    }
+    UDR0 = c;
+}
+
+static void print(const char *text)
+{
+    while (*text) {
+        put(*text++);
+    }
+}
+
+int main(void)
+{
+    UBRR0 = UBRR_VALUE;
+#if USE_2X
+    UCSR0A |= _BV(U2X0);
+#endif
+    UCSR0B = _BV(TXEN0) | _BV(RXEN0);
+    print("\r\nSTARTED\r\n");
+    for (uint8_t i = 0;; i++) {
+        if (UCSR0A & _BV(RXC0)) {
+            print("got ");
+            put(UDR0);
+            print("\r\n");
+        }
+        _delay_ms(10);
+        if (i == 99) {
+            print("tick\r\n");
+            i = 0;
+        }
+    }
+}
+"#;
+    let t = tempfile::tempdir().unwrap();
+    let mut h = with_avr(t.path(), "nano", "Empty C project", "Arduino Nano");
+    h.state_mut().docs[0].set_text(format!("#define BAUD 9600\n{PROGRAM}"));
+    h.key_press(Key::F5);
+    let text = |h: &H| h.state().task.as_ref().map(|t| t.term.text()).unwrap_or_default();
+    wait(&mut h, "the program on the board", 90, |h| text(h).contains("tick"));
+    shot(&mut h, "avr-nano");
+    // The port is free and the next key goes to the chip.
+    h.state_mut().task.as_mut().unwrap().term.write(b"x");
+    wait(&mut h, "an answer from the chip", 10, |h| text(h).contains("got x"));
+    let starts = text(&h).matches("STARTED").count();
+    h.state_mut().reset_board();
+    wait(&mut h, "a reset from the monitor", 10, |h| text(h).matches("STARTED").count() > starts);
+    h.state_mut().stop_task();
+    wait(&mut h, "the end of the monitor", 20, |h| !h.state().task_running());
+    h.state_mut().reset_board();
+    wait(&mut h, "a reset without the monitor", 10, |h| h.state().can_reset());
+    let toasts: Vec<_> = h.state().toasts.iter().map(|t| t.text.clone()).collect();
+    println!("{toasts:?}");
+
+    let hex = h.state().dir().join("build/nano.hex");
+    h.state_mut().project.as_mut().unwrap().target = "atmega168p".into();
+    assert!(h.state_mut().flash_avr_file(&hex, false));
+    wait(&mut h, "another chip", 60, |h| !h.state().task_running());
+    assert!(text(&h).contains("another chip") && h.state().task.as_ref().unwrap().term.exit_code() != Some(0), "{}", text(&h));
+    h.state_mut().project.as_mut().unwrap().target = "atmega328p".into();
+    assert!(h.state_mut().flash_avr_file(&hex, true));
+    wait(&mut h, "the program from the file", 60, |h| text(h).contains("tick"));
+    h.state_mut().stop_task();
+    wait(&mut h, "the end of the monitor", 20, |h| !h.state().task_running());
+}
+
+/// Every example for the chips most often used without a board.
+#[test]
+#[ignore = "requires the AVR SDK"]
+fn avr_examples_build() {
+    use controller_code_studio::{avr, idf, project};
+    let sdk = avr_root().join(avr::SDK);
+    let env = idf::load_env(&idf::scan_root(&avr_root())[0]).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    for target in ["atmega328p", "atmega8a", "attiny85"] {
+        for example in project::list_examples(&sdk) {
+            let name = format!("{target}_{}", example.display());
+            let p = project::create(&sdk, &project::Source::Example(example), t.path(), &name, target).unwrap();
+            let argv = env.idf_py().unwrap();
+            let out = std::process::Command::new(&argv[0]).args(&argv[1..]).args(p.avr().args(target)).arg("build")
+                .envs(env.vars.clone()).current_dir(p.dir()).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && !text.contains("warning:"), "{name}: {text}");
+        }
+    }
+}
+
+/// A full installation with the button, and then the repair of a damaged one (about 400 MB).
+#[test]
+#[ignore = "downloads the AVR SDK"]
+fn avr_online_install() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("avr");
+    let mut h = harness(&t.path().join("cfg"));
+    h.state_mut().sdk_dialog(Family::Avr);
+    if let Some(controller_code_studio::dialogs::Dialog::Idf(m)) = &mut h.state_mut().dialog {
+        m.root = root.display().to_string();
+    }
+    h.run_steps(3);
+    h.get_by_label("Install").click();
+    h.run_steps(3);
+    let own = |h: &H| h.state().family_installs(Family::Avr).find(|i| i.path.starts_with(&root)).cloned();
+    finish_task(&mut h, "installation");
+    assert!(h.state().task.as_ref().unwrap().term.eim_progress().fraction >= 0.8);
+    wait(&mut h, "the new version on the list", 20, |h| own(h).is_some_and(|i| i.is_finished()));
+    let sdk = own(&h).unwrap();
+    std::fs::remove_dir_all(root.join("tools/avrdude")).unwrap();
+    std::fs::remove_dir_all(root.join("venv")).unwrap();
+    std::fs::remove_file(sdk.path.join("tools/cmake/cxx.cpp")).unwrap();
+    h.state_mut().sdk_install(Family::Avr, &root);
+    finish_task(&mut h, "repair");
+    let env = controller_code_studio::idf::load_env(&sdk).unwrap();
+    assert!(env.has_toolchain("attiny85") && env.has_python() && env.find("clangd").is_some() && sdk.path.join("tools/cmake/cxx.cpp").is_file());
 }
 
 /// Rows of the file tree leave one pixel above and below the icon, and the tabs of open files are as tall as the rows used to be.

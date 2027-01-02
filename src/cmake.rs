@@ -1,4 +1,4 @@
-//! Adding new files and folders to `idf_component_register` in `CMakeLists.txt` and removing deleted ones.
+//! Adding new files and folders to `idf_component_register` (`avr_component_register` in AVR projects) in `CMakeLists.txt` and removing deleted ones.
 
 use crate::symbols::{cmake_base, normalized};
 use std::ops::Range;
@@ -125,7 +125,7 @@ struct File<'a> {
 impl<'a> File<'a> {
     fn new(text: &'a str, dir: &'a Path, root: &'a Path) -> Option<Self> {
         let calls = parse(text)?;
-        let all: Vec<_> = (0..calls.len()).filter(|i| calls[*i].name == "idf_component_register").collect();
+        let all: Vec<_> = (0..calls.len()).filter(|i| matches!(&*calls[*i].name, "idf_component_register" | "avr_component_register")).collect();
         let used: Vec<_> = all.iter().copied().filter(|i| !calls[*i].args.is_empty()).collect();
         // An empty call may appear in an `if` for another chip.
         let register = match (&all[..], &used[..]) {

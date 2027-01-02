@@ -2,6 +2,7 @@
 
 use crate::app::{App, Pick};
 use crate::dialogs::title;
+use crate::avr;
 use crate::esp8266;
 use crate::icons::Icon;
 use crate::idf::{Env, Family, target_label};
@@ -67,14 +68,13 @@ fn part(parts: &Parts, name: &str) -> Option<Part> {
 
 /// The program file from the last build, if it still exists.
 pub fn built_app(project: &Path) -> Option<PathBuf> {
-    part(&parts(project), "app").map(|p| project.join("build").join(p.file)).filter(|f| f.is_file())
+    let esp = part(&parts(project), "app").map(|p| project.join("build").join(p.file));
+    esp.or_else(|| avr::built_app(project)).filter(|f| f.is_file())
 }
 
 /// What the last build made and where it goes in flash. Before the first build the configuration of the project gives the addresses.
 #[derive(Default)]
 pub struct Built {
-    /// The program file, also when it has been deleted since.
-    pub app: Option<PathBuf>,
     app_at: Option<u32>,
     table_at: Option<u32>,
     bootloader_at: Option<u32>,
@@ -95,7 +95,6 @@ impl Built {
             files: files.into_iter().filter_map(|(at, file)| Some((build.join(file).canonicalize().ok()?, address(&at)?))).collect(),
             bootloader_at: part("bootloader").and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.bootloader)),
             app_at: app.as_ref().and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.app)),
-            app: app.map(|p| build.join(p.file)),
             // The second name comes from ESP8266_RTOS_SDK.
             table_at: part("partition-table").or_else(|| part("partition_table")).and_then(|p| address(&p.offset)).or_else(|| planned(planned_at.table)),
         }
@@ -247,13 +246,16 @@ impl Checked {
 impl Window {
     pub fn new(app: &App) -> Self {
         let built = Built::read(&app.dir(), app.env.as_ref().map(|e| e.idf.as_path()));
-        let path = built.app.as_ref().filter(|f| f.is_file()).map(|f| f.display().to_string()).unwrap_or_default();
+        let path = built_app(&app.dir()).map(|f| f.display().to_string()).unwrap_or_default();
         Self { path, address: String::new(), advanced: false, built, checked: None }
     }
 }
 
 /// Returns the window while it stays open.
 pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window>> {
+    if app.family() == Family::Avr {
+        return show_avr(app, ui, w);
+    }
     ui.set_width(600.0);
     title(ui, tr!("flash_file.title"));
     let project = app.dir();
@@ -357,6 +359,50 @@ pub fn show(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window
     });
     // When flashing cannot start, e.g. without a port, the window stays with the chosen file.
     let started = chosen.zip(at).is_some_and(|(monitor, at)| app.flash_file(&file, at, monitor));
+    (!started).then_some(w)
+}
+
+/// For AVR chips a file always has one place, and AVRDUDE checks its size and the connected chip.
+fn show_avr(app: &mut App, ui: &mut Ui, mut w: Box<Window>) -> Option<Box<Window>> {
+    ui.set_width(600.0);
+    title(ui, tr!("flash_file.title"));
+    let project = app.dir();
+    ui.horizontal(|ui| {
+        let l = ui.label(tr!("avr.file"));
+        text_field(ui, TextEdit::singleline(&mut w.path).desired_width(400.0)).labelled_by(l.id);
+        if ui.button(tr!("common.choose")).clicked() {
+            let start = project.join(w.path.trim()).parent().filter(|d| d.is_dir()).map_or_else(|| project.clone(), Path::to_owned);
+            app.pick(Pick::Firmware, &start);
+        }
+    });
+    ui.add_space(6.0);
+    let file = project.join(w.path.trim());
+    let exists = file.is_file();
+    let known = file.extension().is_some_and(|e| ["hex", "bin", "elf"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    let (hint, wrong) = match (w.path.trim().is_empty(), exists, known) {
+        (true, ..) | (_, true, false) => (tr!("avr.choose_file").to_owned(), !w.path.trim().is_empty()),
+        (_, false, _) => (tr!("flash_file.missing").to_owned(), true),
+        _ => (tr!("avr.file_hint", chip = target_label(&app.project.as_ref()?.target)), false),
+    };
+    ui.label(RichText::new(hint).color(if wrong { ui.visuals().error_fg_color } else { ui.visuals().weak_text_color() }));
+    ui.add_space(10.0);
+    let mut chosen = None;
+    let (target, options) = app.project.as_ref().map(|p| (p.target.clone(), p.avr()))?;
+    let monitor = options.monitor_after_flash(&target, !app.ports.is_empty());
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button(tr!("common.close")).clicked() {
+                ui.close();
+            }
+            for (text, monitor) in [(tr!("flash_file.flash_monitor"), true), (tr!("flash_file.flash"), false)].into_iter().filter(|(_, m)| monitor || !m) {
+                let b = Button::new(RichText::new(text).color(Color32::WHITE)).fill(crate::ui::ACCENT);
+                if ui.add_enabled(exists && known, b).clicked() {
+                    chosen = Some(monitor);
+                }
+            }
+        });
+    });
+    let started = chosen.is_some_and(|monitor| app.flash_avr_file(&file, monitor));
     (!started).then_some(w)
 }
 
@@ -517,7 +563,7 @@ mod tests {
     #[test]
     fn build_says_where_the_program_goes() {
         let t = tempfile::tempdir().unwrap();
-        assert!(Built::read(t.path(), None).app.is_none());
+        assert!(built_app(t.path()).is_none());
         std::fs::create_dir(t.path().join("build")).unwrap();
         for table in ["partition-table", "partition_table"] {
             std::fs::write(t.path().join("build/b.bin"), "").unwrap();
@@ -527,7 +573,7 @@ mod tests {
             std::fs::write(t.path().join("build/flasher_args.json"), text).unwrap();
             let b = Built::read(t.path(), None);
             assert_eq!((b.bootloader_at, b.files), (Some(0x1000), vec![(t.path().join("build/b.bin").canonicalize().unwrap(), 0)]));
-            assert_eq!((b.app, b.app_at, b.table_at), (Some(t.path().join("build/a.bin")), Some(0x20000), Some(0x9000)));
+            assert_eq!((b.app_at, b.table_at), (Some(0x20000), Some(0x9000)));
         }
     }
 

@@ -4,7 +4,7 @@ use crate::dialogs::Dialog;
 use crate::code::{self, Call, Parameters};
 use crate::editor::{Action, Completion, CompletionItem, Conflict, Diagnostic, Doc, Include, IncludeFix, include_at, Word};
 use crate::history::{Kind, Window};
-use crate::esp8266;
+use crate::{avr, esp8266};
 use crate::idf::{self, Env, Family, Installation};
 use crate::import::Plan;
 use crate::fixes::{self, Change, QuickFix};
@@ -698,6 +698,7 @@ impl App {
     pub fn pick(&self, what: Pick, start: &Path) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_directory(if start.is_dir() { start } else { Path::new("/") });
+        let firmware: &[&str] = if self.family() == Family::Avr { &["hex", "bin", "elf"] } else { &["bin"] };
         let future: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> = match what {
             Pick::OpenProject => Box::pin(dialog.set_title(tr!("pick.open_project")).pick_folder()),
             Pick::ProjectParent => Box::pin(dialog.set_title(tr!("pick.project_parent")).pick_folder()),
@@ -709,7 +710,7 @@ impl App {
             Pick::Language => {
                 Box::pin(dialog.set_title(tr!("pick.language")).add_filter("CCSL", &["ccsl"]).pick_file())
             }
-            Pick::Firmware => Box::pin(dialog.set_title(tr!("flash_file.pick")).add_filter("BIN", &["bin"]).pick_file()),
+            Pick::Firmware => Box::pin(dialog.set_title(tr!("flash_file.pick")).add_filter("BIN", firmware).pick_file()),
             Pick::NewPatch => Box::pin(dialog.set_title(tr!("git.create_patch")).set_file_name("changes.patch").save_file()),
             Pick::Patch => Box::pin(dialog.set_title(tr!("git.apply_patch")).pick_file()),
             Pick::Log => {
@@ -868,6 +869,7 @@ impl App {
         let chosen = match family {
             Family::Esp32 => &self.settings.default_idf,
             Family::Esp8266 => &self.settings.default_esp8266,
+            Family::Avr => &self.settings.default_avr,
         };
         let installs = || self.family_installs(family);
         chosen
@@ -886,8 +888,12 @@ impl App {
         let Some(inst) = self.installation().cloned() else {
             self.env_error = Some(match self.project.as_ref().and_then(|p| p.idf_path.as_ref()) {
                 Some(p) => tr!("idf.project_idf_missing", path = p.display()),
-                None if self.family() == Family::Esp8266 => tr!("esp8266.none_found").into(),
-                None => tr!("idf.none_found").into(),
+                None => match self.family() {
+                    Family::Esp32 => tr!("idf.none_found"),
+                    Family::Esp8266 => tr!("esp8266.none_found"),
+                    Family::Avr => tr!("avr.none_found"),
+                }
+                .into(),
             });
             return;
         };
@@ -1257,13 +1263,33 @@ impl App {
         true
     }
 
+    /// Writes a ready program to an AVR chip, without building the project. Returns whether it has started.
+    pub fn flash_avr_file(&mut self, file: &Path, monitor: bool) -> bool {
+        if self.task.as_ref().is_some_and(|t| t.term.running() && t.kind != TaskKind::Monitor) {
+            self.toast(tr!("task.still_running"), true);
+            return false;
+        }
+        let (kind, title, commands) = if monitor {
+            (TaskKind::Monitor, tr!("flash_file.task_monitor"), &["flash", "monitor"][..])
+        } else {
+            (TaskKind::Flash, tr!("flash_file.title"), &["flash"][..])
+        };
+        let Some(mut task) = self.idf_task(kind, title, commands) else { return false };
+        // After the program and the script.
+        task.argv.splice(2..2, ["--file".to_owned(), file.to_string_lossy().into_owned()]);
+        self.start_pending(task);
+        true
+    }
+
     /// Prepares `idf.py` with the given commands. Without the result the user sees the reason.
     fn idf_task(&mut self, kind: TaskKind, title: &str, commands: &[&str]) -> Option<PendingTask> {
         let project = self.project.clone()?;
         let family = project.family();
         // The menu shows only the commands the SDK has.
         let Some(names) = commands.iter().map(|c| if *c == project.target { Some(*c) } else { family.command(c) }).collect::<Option<Vec<_>>>() else {
-            self.toast(tr!("esp8266.no_command", command = commands.join(" ")), true);
+            let command = commands.join(" ");
+            let text = if family == Family::Avr { tr!("avr.no_command", command) } else { tr!("esp8266.no_command", command) };
+            self.toast(text, true);
             return None;
         };
         let env = self.task_env()?;
@@ -1296,15 +1322,28 @@ impl App {
             }
         };
         let mut port = None;
-        if commands.iter().any(|c| needs_port(c)) {
+        let options = (family == Family::Avr).then(|| project.avr());
+        let wants_port = |c: &&str| options.as_ref().map_or_else(|| needs_port(c), |o| avr::needs_port(c, o.programmer()));
+        if commands.iter().any(wants_port) {
             let p = self.task_port()?;
             argv.extend(["-p".into(), p.clone()]);
             port = (family == Family::Esp8266).then_some(p);
-            if project.flash_baud > 0 {
+            if project.flash_baud > 0 && options.as_ref().is_none_or(|o| o.programmer().port) {
                 argv.extend(["-b".into(), project.flash_baud.to_string()]);
             }
         }
-        let args = if family == Family::Esp8266 { esp8266::idf_args(&project.idf_args) } else { project.idf_args.clone() };
+        if let Some(o) = &options {
+            argv.extend(o.args(&project.target));
+            if monitor_baud > 0 {
+                argv.extend(["--monitor-baud".into(), monitor_baud.to_string()]);
+            }
+        }
+        let args = match family {
+            Family::Esp32 => project.idf_args.clone(),
+            Family::Esp8266 => esp8266::idf_args(&project.idf_args),
+            // These are options of `idf.py`.
+            Family::Avr => String::new(),
+        };
         argv.extend(args.split_whitespace().map(str::to_owned));
         for c in names {
             argv.push(c.into());
@@ -1320,6 +1359,14 @@ impl App {
     }
 
     pub fn run_all(&mut self) {
+        // The chip may have no connection with the computer besides the programmer.
+        if let Some(p) = self.project.as_ref().filter(|p| p.family() == Family::Avr) {
+            let (options, target) = (p.avr(), p.target.clone());
+            let port = self.port().is_some();
+            if !options.monitor_after_flash(&target, port) {
+                return self.flash();
+            }
+        }
         self.idf(TaskKind::Monitor, tr!("task.run_all"), &["flash", "monitor"]);
     }
 
@@ -1336,8 +1383,8 @@ impl App {
         if build.is_dir() && !build.join("CMakeCache.txt").exists() && build.join("CMakeFiles").is_dir() {
             let _ = std::fs::remove_dir_all(&build);
         }
-        // ESP8266_RTOS_SDK knows only one chip, so it has no `set-target`.
-        if Family::of_target(&target) == Family::Esp8266 || project::target_from_sdkconfig(&dir).as_deref() == Some(target.as_str()) {
+        // ESP8266_RTOS_SDK knows only one chip, so it has no `set-target`, and for AVR the chip is given with every command.
+        if Family::of_target(&target) != Family::Esp32 || project::target_from_sdkconfig(&dir).as_deref() == Some(target.as_str()) {
             self.idf(TaskKind::Configure, tr!("task.configure"), &["reconfigure"]);
         } else {
             self.idf(TaskKind::Configure, tr!("task.configure"), &["set-target", &target]);
@@ -1347,7 +1394,21 @@ impl App {
     pub fn set_target(&mut self, target: &str) {
         let Some(p) = &mut self.project else { return };
         let other_sdk = p.family() != Family::of_target(target);
+        let (before, options) = (avr::Options::for_target(&p.target), p.avr());
         p.target = target.into();
+        let mut changed = None;
+        if let Some(chip) = avr::find_chip(target) {
+            let mut new = options.clone();
+            let factory = avr::Options::for_target(target);
+            if !options.programmer().suits(chip) {
+                // A chip without this bootloader is not on the same board, so it also has another clock.
+                new = factory;
+            } else if options.clock == before.clock {
+                new.clock = factory.clock;
+            }
+            changed = (new != options).then(|| tr!("avr.adjusted", programmer = new.programmer().name, clock = avr::clock_label(new.clock)));
+            p.avr = Some(new);
+        }
         if other_sdk {
             p.idf_path = None;
             p.debug.clear();
@@ -1355,6 +1416,9 @@ impl App {
         self.settings.recent.iter_mut().filter(|r| r.path == p.file).for_each(|r| r.target = target.into());
         self.store_project();
         self.save_settings();
+        if let Some(text) = changed {
+            self.toast(text, false);
+        }
         if !other_sdk {
             return self.configure();
         }
@@ -1405,14 +1469,19 @@ impl App {
         }
     }
 
-    /// Installs ESP8266_RTOS_SDK in the folder `root` or repairs the installation from this folder.
-    pub fn esp8266_install(&mut self, root: &Path) {
-        let argv = match esp8266::installer(root) {
+    /// Installs ESP8266_RTOS_SDK or the AVR SDK in the folder `root`, or repairs the installation from this folder.
+    pub fn sdk_install(&mut self, family: Family, root: &Path) {
+        let (command, title, default) = if family == Family::Avr {
+            (avr::installer(root), tr!("avr.task_install"), avr::default_root())
+        } else {
+            (esp8266::installer(root), tr!("esp8266.task_install"), esp8266::default_root())
+        };
+        let argv = match command {
             Ok(a) => a,
             Err(e) => return self.toast(e, true),
         };
-        self.start_task(TaskKind::Eim, tr!("esp8266.task_install"), argv, root_cwd());
-        if root != esp8266::default_root() && !self.settings.idf_roots.iter().any(|r| r == root) {
+        self.start_task(TaskKind::Eim, title, argv, root_cwd());
+        if root != default && !self.settings.idf_roots.iter().any(|r| r == root) {
             self.settings.idf_roots.push(root.to_owned());
             self.save_settings();
         }
@@ -1922,7 +1991,10 @@ impl App {
 
     /// A reset must not interrupt flashing or any other command that talks to the board.
     pub fn can_reset(&self) -> bool {
+        // The Digispark bootloader has no connection with the computer while the program runs.
+        let wired = |p: &Project| p.family() != Family::Avr || p.avr().programmer().id != "micronucleus";
         !self.resetting
+            && self.project.as_ref().is_none_or(wired)
             && self.debug.is_none()
             && self.task.as_ref().filter(|t| t.term.running()).is_none_or(|t| match t.kind {
                 TaskKind::Monitor => t.term.monitor_started(),
@@ -1939,6 +2011,15 @@ impl App {
             }
             return;
         }
+        let avr = self.project.as_ref().filter(|p| p.family() == Family::Avr).map(Project::avr);
+        if avr.as_ref().is_some_and(|o| !o.programmer().bootloader) {
+            // Without an Arduino board only the programmer is connected to the reset pin.
+            let monitor = self.task.as_ref().is_some_and(|t| t.kind == TaskKind::Monitor && t.term.running());
+            return match monitor {
+                true => self.idf(TaskKind::Monitor, tr!("toolbar.reset"), &["reset", "monitor"]),
+                false => self.idf(TaskKind::Other, tr!("toolbar.reset"), &["reset"]),
+            };
+        }
         // The monitor occupies the port, so it resets the board itself and shows its start right away.
         if let Some(t) = self.task.as_ref().filter(|t| t.kind == TaskKind::Monitor && t.term.running()) {
             return t.term.write(crate::board::MONITOR_RESET);
@@ -1948,7 +2029,7 @@ impl App {
         };
         self.resetting = true;
         self.job(move || {
-            let r = crate::board::reset(&port);
+            let r = if avr.is_some() { crate::board::reset_arduino(&port) } else { crate::board::reset(&port) };
             Msg::Reset(port, r)
         });
     }
@@ -2736,7 +2817,7 @@ impl App {
             }
         }
         let text = match crate::import::tree_cmake(&root, "main") {
-            Ok(t) => t,
+            Ok(t) => self.family().cmake(t),
             Err(e) => return self.toast(e, true),
         };
         let errors = self.write_changes(vec![(file.clone(), text)]);

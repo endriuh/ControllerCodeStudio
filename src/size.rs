@@ -1,5 +1,6 @@
 //! Program size after building: flash and RAM usage and the difference from the previous build.
 
+use crate::avr;
 use crate::icons::{self, Icon};
 use crate::idf::{Env, Family};
 use egui::{Atom, Button, Color32, Grid, IdSalt, Popup, PopupCloseBehavior, Rect, RichText, Ui, Vec2, vec2};
@@ -70,7 +71,7 @@ impl Report {
 
     /// Data memory: separate in ESP32, and shared with code in newer chips.
     fn ram(&self) -> Option<&Region> {
-        self.now.regions.iter().find(|r| matches!(r.name.as_str(), "DRAM" | "DIRAM"))
+        self.now.regions.iter().find(|r| matches!(r.name.as_str(), "DRAM" | "DIRAM" | "RAM"))
     }
 }
 
@@ -79,10 +80,15 @@ pub fn measure(project: &Path, env: &Env) -> Option<Report> {
     let build = project.join("build");
     let about: Value = serde_json::from_str(&std::fs::read_to_string(build.join("project_description.json")).ok()?).ok()?;
     let bin = std::fs::metadata(build.join(about["app_bin"].as_str()?)).ok()?;
-    let table = std::fs::read(build.join("partition_table/partition-table.bin")).unwrap_or_default();
-    let mut regions = vec![Region { name: FLASH.into(), used: bin.len(), total: smallest_app(&table).unwrap_or(0) }];
     let family = Family::of_sdk(&env.idf);
-    regions.extend(ram(&build.join(format!("{}.map", about["project_name"].as_str()?)), env, family).unwrap_or_default());
+    let table = std::fs::read(build.join("partition_table/partition-table.bin")).unwrap_or_default();
+    let regions = if family == Family::Avr {
+        avr_regions(&build.join(about["app_elf"].as_str()?), env, project, about["target"].as_str()?)?
+    } else {
+        let mut regions = vec![Region { name: FLASH.into(), used: bin.len(), total: smallest_app(&table).unwrap_or(0) }];
+        regions.extend(ram(&build.join(format!("{}.map", about["project_name"].as_str()?)), env, family).unwrap_or_default());
+        regions
+    };
     let now = Size {
         // ESP8266_RTOS_SDK does not write the chip there.
         target: about["target"].as_str().unwrap_or(family.target()).into(),
@@ -99,6 +105,32 @@ pub fn measure(project: &Path, env: &Env) -> Option<Report> {
         let _ = std::fs::create_dir_all(crate::lsp::db_dir(project)).and_then(|()| std::fs::write(&file, text));
     }
     Some(report)
+}
+
+/// Flash and RAM of an AVR chip. The `.hex` file is text, so its size says nothing.
+fn avr_regions(elf: &Path, env: &Env, project: &Path, target: &str) -> Option<Vec<Region>> {
+    let mut cmd = std::process::Command::new(env.find("avr-size")?);
+    hide_window(&mut cmd);
+    let out = cmd.arg("-A").arg(elf).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let (flash, ram) = avr::parse_size(&String::from_utf8_lossy(&out.stdout))?;
+    let chip = avr::find_chip(target);
+    // The bootloader takes a part of the flash.
+    let options = crate::project::Project::open(project).ok().map(|p| p.avr());
+    let room = chip.map_or(0, |c| options.map_or(c.flash, |o| o.flash(c)));
+    Some(vec![
+        Region { name: FLASH.into(), used: flash, total: room.into() },
+        Region { name: "RAM".into(), used: ram, total: chip.map_or(0, |c| c.ram).into() },
+    ])
+}
+
+/// On Windows a console program would flash its own window.
+fn hide_window(_cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        _cmd.creation_flags(0x0800_0000);
+    }
 }
 
 /// The smallest program partition: every version of the program must fit in it.
@@ -119,22 +151,19 @@ fn ram(map: &Path, env: &Env, family: Family) -> Option<Vec<Region>> {
     match family {
         Family::Esp32 => cmd.args(["-m", "esp_idf_size", "--format", "json2"]),
         Family::Esp8266 => cmd.arg(env.idf.join("tools/idf_size.py")).arg("--json"),
+        Family::Avr => return None,
     };
     cmd.arg(map);
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
     // Older versions of the tool know the `json2` format only with this setting.
     cmd.env("ESP_IDF_SIZE_NG", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW
-        cmd.creation_flags(0x0800_0000);
-    }
+    hide_window(&mut cmd);
     let out = cmd.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
     let v = serde_json::from_slice(&out.stdout).ok()?;
     match family {
         Family::Esp32 => parse_ram(&v),
         Family::Esp8266 => parse_old_ram(&v),
+        Family::Avr => None,
     }
 }
 

@@ -15,7 +15,7 @@ pub const MONITOR_BAUDS: [u32; 7] = [9600, 57_600, 74_880, 115_200, 230_400, 921
 
 const INSTALLER: &str = include_str!("esp8266_install.py");
 const SCRIPT: &str = "esp8266_install.py";
-const STATE: &str = "ccs-install.json";
+pub(crate) const STATE: &str = "ccs-install.json";
 
 /// A board from the list in the new project window. The chip is the same everywhere, only the flash size differs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,9 +77,9 @@ struct State {
     status: String,
 }
 
-/// The folder of an installation made by the program.
+/// The folder of an installation made by the program, also one of the AVR SDK.
 pub fn own_root(sdk: &Path) -> Option<&Path> {
-    sdk.parent().filter(|r| sdk.ends_with(SDK) && r.join(STATE).is_file())
+    sdk.parent().filter(|r| (sdk.ends_with(SDK) || sdk.ends_with(crate::avr::SDK)) && r.join(STATE).is_file())
 }
 
 /// The state of an installation made by the program; empty for a directory indicated by the user.
@@ -105,14 +105,7 @@ pub fn version(sdk: &Path) -> Option<String> {
 
 /// The command that installs or repairs the SDK in the folder `root`. The installer is a Python script kept in the same folder.
 pub fn installer(root: &Path) -> Result<Vec<String>, String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let python = ["python3", "python"].iter().find_map(|p| idf::find_in(&path, p)).ok_or(tr!("esp8266.no_python"))?;
-    let script = root.join(SCRIPT);
-    std::fs::create_dir_all(root)
-        .and_then(|()| write_atomic(&script, INSTALLER.as_bytes()))
-        .map_err(|error| tr!("file.save_failed", file = script.display(), error))?;
-    // With `-I` Python does not look for modules in the folder of the script, where the user may have other files.
-    Ok([&python, Path::new("-I"), &script, root].map(|p| p.to_string_lossy().into_owned()).into())
+    idf::python_installer(root, SCRIPT, INSTALLER)
 }
 
 /// Older versions kept the installer next to the settings.
@@ -195,8 +188,8 @@ fn with_monitor_baud(sdkconfig: &str, baud: u32) -> String {
     out.lines().map(|l| if l.starts_with(&start) { format!("{start}{baud}\n") } else { format!("{l}\n") }).collect()
 }
 
-/// Makes a component like `idf.py create-component`, which this SDK does not have.
-pub fn create_component(parent: &Path, name: &str) -> Result<PathBuf, String> {
+/// Makes a component like `idf.py create-component`, which this SDK and the AVR one do not have.
+pub fn create_component(parent: &Path, name: &str, family: idf::Family) -> Result<PathBuf, String> {
     let dir = parent.join(name);
     if dir.exists() {
         return Err(tr!("project.not_empty", path = dir.display()));
@@ -208,7 +201,7 @@ pub fn create_component(parent: &Path, name: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir.join("include"))
         .and_then(|()| std::fs::write(dir.join("include").join(format!("{name}.h")), header))
         .and_then(|()| std::fs::write(&file, source))
-        .and_then(|()| std::fs::write(dir.join("CMakeLists.txt"), cmake))
+        .and_then(|()| std::fs::write(dir.join("CMakeLists.txt"), family.cmake(cmake)))
         .map_err(|error| tr!("file.save_failed", file = dir.display(), error))?;
     Ok(file)
 }
@@ -307,9 +300,9 @@ mod tests {
     #[test]
     fn component_is_not_overwritten() {
         let t = tempfile::tempdir().unwrap();
-        let file = create_component(t.path(), "my-led").unwrap();
+        let file = create_component(t.path(), "my-led", idf::Family::Esp8266).unwrap();
         assert!(std::fs::read_to_string(file).unwrap().contains("void my_led_func(void)"));
         assert!(t.path().join("my-led/include/my-led.h").is_file());
-        assert!(create_component(t.path(), "my-led").is_err());
+        assert!(create_component(t.path(), "my-led", idf::Family::Esp8266).is_err());
     }
 }

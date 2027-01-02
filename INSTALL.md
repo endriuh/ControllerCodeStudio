@@ -243,3 +243,23 @@ brew install flex bison gperf ncurses
 ```
 
 The next steps are described in [README.md](README.md#getting-started).
+
+### AVR (ATmega, ATtiny, Arduino)
+
+Open **Tools → AVR** and click **Install**. <br>The program downloads the avr-gcc compiler, AVRDUDE, the Python packages and clangd, about 400 MB in total,
+to the `avr` directory inside the default location. <br>The **Repair/Reinstall** button next to the version downloads the missing parts again.
+
+- On Linux the installation requires `python3` with the `venv` module (see [Required programs](#1-required-programs)).
+- Arduino boards and programmers on a serial port need [access to the serial port](#3-access-to-the-serial-port).
+- On Linux USB programmers also need permissions. <br>For USBasp, USBtinyISP and Digispark run these commands and connect the device again:
+
+```sh
+sudo tee /etc/udev/rules.d/60-avr.rules <<'EOF'
+SUBSYSTEM=="usb", ATTR{idVendor}=="16c0", ATTR{idProduct}=="05dc", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1781", ATTR{idProduct}=="0c9f", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="16d0", ATTR{idProduct}=="0753", MODE="0660", TAG+="uaccess"
+EOF
+sudo udevadm control --reload
+```
+
+For other programmers the console shows the right commands when permissions are missing.

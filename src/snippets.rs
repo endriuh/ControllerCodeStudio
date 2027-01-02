@@ -173,10 +173,38 @@ const ESP8266: &[Snippet] = &[
     ),
 ];
 
+const AVR_IO: &str = "<avr/io.h>";
+
+/// Templates for AVR chips, only with names that all of them have. They stand next to those from [`ALL`] that use the C language alone.
+const AVR: &[Snippet] = &[
+    snippet("delay", Scope::Function, &["<util/delay.h>"], "_delay_ms(${1:1000});$0"),
+    snippet("output", Scope::Function, &[AVR_IO], "DDR${1:B} |= _BV(${2:PB0});\nPORT$1 |= _BV($2);$0"),
+    snippet(
+        "input", Scope::Function, &[AVR_IO],
+        "// An input with a pull-up resistor: it reads 0 when connected to GND.\n\
+         DDR${1:B} &= ~_BV(${2:PB0});\nPORT$1 |= _BV($2);\nif (!(PIN$1 & _BV($2))) {\n\t$0\n}",
+    ),
+    snippet(
+        "isr", Scope::File, &["<avr/interrupt.h>"],
+        "// Runs in an interrupt: keep it short. Variables shared with the program must be `volatile`.\nISR(${1:INT0_vect}) {\n\t$0\n}",
+    ),
+    snippet("isr", Scope::Function, &["<avr/interrupt.h>"], "// Interrupts also need to be enabled in the registers of their source.\nsei();$0"),
+    snippet("eeprom", Scope::File, &["<avr/eeprom.h>"], "static uint8_t EEMEM ${1:saved} = ${2:0};$0"),
+    snippet(
+        "eeprom", Scope::Function, &["<avr/eeprom.h>"],
+        "uint8_t ${1:value} = eeprom_read_byte(&${2:saved});\neeprom_update_byte(&$2, $1 + 1);$0",
+    ),
+    snippet("progmem", Scope::File, &["<avr/pgmspace.h>"], "// Kept in flash and not in RAM. Read it with pgm_read_byte().\nstatic const char ${1:text}[] PROGMEM = \"${2:text}\";$0"),
+    snippet("watchdog", Scope::Function, &["<avr/wdt.h>"], "// Restarts the chip when wdt_reset() is not called in time.\nwdt_enable(${1:WDTO_2S});$0"),
+];
+
 /// All templates of the family in the order of the list.
 fn family_templates(family: Family) -> impl Iterator<Item = &'static Snippet> {
     let own = if family == Family::Esp8266 { ESP8266 } else { &[] };
-    ALL.iter().map(move |s| own.iter().find(|o| o.key == s.key && o.scope == s.scope).unwrap_or(s))
+    let avr = family == Family::Avr;
+    let common = ALL.iter().filter(move |s| !avr || s.headers.is_empty());
+    let common = common.map(move |s| own.iter().find(|o| o.key == s.key && o.scope == s.scope).unwrap_or(s));
+    common.chain(if avr { AVR } else { &[] })
 }
 
 /// Templates that can be inserted in place of the word ending at `at`: its beginning and the list. The word must be the first one in the
@@ -191,7 +219,7 @@ pub fn available(text: &str, lang: Lang, at: usize, family: Family) -> Option<(u
 pub fn typed(text: &str, lang: Lang, at: usize, family: Family) -> Option<(usize, &'static Snippet)> {
     let word = &text[word_start(text, lang, at)?..at];
     // Without this check every Tab would split the whole file into fragments.
-    if !ALL.iter().any(|s| s.key == word) || text[at..].bytes().next().is_some_and(highlight::is_ident) {
+    if !ALL.iter().chain(AVR).any(|s| s.key == word) || text[at..].bytes().next().is_some_and(highlight::is_ident) {
         return None;
     }
     let (start, list) = available(text, lang, at, family)?;
@@ -228,6 +256,9 @@ impl Snippet {
             ("task", _) => tr!("snippets.task_start"),
             ("timer", Scope::File) => tr!("snippets.timer"),
             ("timer", _) => tr!("snippets.timer_start"),
+            // The ESP form registers the function of a pin, and in AVR any interrupt can be used.
+            ("isr", Scope::File) if AVR.contains(self) => tr!("snippets.avr_isr"),
+            ("isr", _) if AVR.contains(self) => tr!("snippets.avr_isr_start"),
             ("isr", Scope::File) => tr!("snippets.isr"),
             ("isr", _) => tr!("snippets.isr_start"),
             ("i2c", Scope::File) => tr!("snippets.i2c"),
@@ -235,6 +266,12 @@ impl Snippet {
             ("nvs", Scope::File) => tr!("snippets.nvs"),
             ("nvs", _) => tr!("snippets.nvs_write"),
             ("wifi", _) => tr!("snippets.wifi"),
+            ("output", _) => tr!("snippets.output"),
+            ("input", _) => tr!("snippets.input"),
+            ("eeprom", Scope::File) => tr!("snippets.eeprom"),
+            ("eeprom", _) => tr!("snippets.eeprom_use"),
+            ("progmem", _) => tr!("snippets.progmem"),
+            ("watchdog", _) => tr!("snippets.watchdog"),
             _ => "",
         }
     }

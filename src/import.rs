@@ -2,7 +2,8 @@
 //!
 //! First a plan is made (what to copy and where), then it is carried out. The source directory stays unchanged.
 
-use crate::esp8266;
+use crate::idf::Family;
+use crate::{avr, esp8266};
 use crate::project::{self, Project};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -21,6 +22,8 @@ pub struct Plan {
     /// The path relative to the source directory and to the new project.
     pub files: Vec<(PathBuf, PathBuf)>,
     generated: Vec<(PathBuf, String)>,
+    /// The clock and the programmer of an AVR chip, if they are known.
+    avr: Option<avr::Options>,
     /// The flash size of an ESP8266 board in MB.
     flash_mb: Option<u32>,
 }
@@ -129,6 +132,7 @@ fn find_target(dir: &Path, pio: &str) -> Option<String> {
     let settings = read(&dir.join(".vscode/settings.json"));
     config("sdkconfig")
         .or_else(|| config("sdkconfig.defaults"))
+        .or_else(|| ini(pio, "platform").filter(|p| p.contains("atmelavr")).and_then(|_| avr_target(dir, pio)))
         // Names of ESP8266 boards, e.g. `d1_mini`, do not contain the chip.
         .or_else(|| ini(pio, "platform").filter(|p| p.contains("espressif8266")).map(|_| esp8266::TARGET.into()))
         .or_else(|| ini(pio, "board_build.mcu").and_then(|v| target_in(&v)))
@@ -137,6 +141,45 @@ fn find_target(dir: &Path, pio: &str) -> Option<String> {
             let at = settings.find("IDF_TARGET")?;
             target_in(settings[at..].lines().next()?)
         })
+        .or_else(|| avr_target(dir, pio))
+}
+
+/// Files that describe the building of AVR projects outside PlatformIO.
+fn avr_make(dir: &Path) -> String {
+    ["Makefile", "makefile", "CMakeLists.txt"].map(|f| read(&dir.join(f))).join("\n")
+}
+
+fn avr_target(dir: &Path, pio: &str) -> Option<String> {
+    let board = ini(pio, "board").unwrap_or_default();
+    avr::platformio_board(&board)
+        .map(|b| b.target)
+        .or_else(|| avr::chip_in(&ini(pio, "board_build.mcu").unwrap_or_default()).map(|c| c.target))
+        .or_else(|| avr::chip_in(&board).map(|c| c.target))
+        .or_else(|| {
+            // Only lines that are not comments, because example chips are often listed there.
+            let make = avr_make(dir);
+            make.lines().map(|l| l.split('#').next().unwrap_or("")).find_map(avr::chip_in).map(|c| c.target)
+        })
+        .map(str::to_owned)
+}
+
+/// The clock from `F_CPU = 16000000UL` or `f_cpu = 8000000L`.
+fn clock_in(text: &str) -> Option<u32> {
+    // The name alone may stand earlier, e.g. in the compiler options.
+    let upper = text.to_ascii_uppercase();
+    upper.split("F_CPU").skip(1).find_map(|rest| {
+        let digits: String = rest.trim_start_matches([' ', '=', ':', '?', '\t']).chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok().filter(|hz| (31_250..=32_000_000).contains(hz))
+    })
+}
+
+fn avr_options(dir: &Path, pio: &str, target: &str) -> avr::Options {
+    let board = ini(pio, "board").and_then(|b| avr::platformio_board(&b)).filter(|b| b.target == target);
+    let mut out = board.map_or_else(|| avr::Options::for_target(target), avr::Board::options);
+    if let Some(clock) = ini(pio, "board_build.f_cpu").and_then(|v| clock_in(&format!("F_CPU={v}"))).or_else(|| clock_in(&avr_make(dir))) {
+        out.clock = clock;
+    }
+    out
 }
 
 fn clean_name(name: &str) -> String {
@@ -145,7 +188,7 @@ fn clean_name(name: &str) -> String {
 }
 
 /// Comments in project files are always in English, regardless of the program's language.
-const REQUIRES_HINT: &str = "Used components, e.g. nvs_flash. When empty, main can use all of them, any other component only the common ones.";
+pub(crate) const REQUIRES_HINT: &str = "Used components, e.g. nvs_flash. When empty, main can use all of them, any other component only the common ones.";
 
 /// The `CMakeLists.txt` file of a component with separate lists of files and dependencies. Paths are relative to the component directory.
 /// Header directories have their own list only when there are subdirectories among them.
@@ -227,7 +270,14 @@ pub fn inspect(from: &Path) -> Result<Plan, String> {
         }
     }
 
-    let target = find_target(&from, &pio);
+    // Arduino code for ESP chips also includes some of these headers, e.g. <avr/pgmspace.h>.
+    let uses_avr = || {
+        !ini(&pio, "platform").is_some_and(|p| p.contains("espressif"))
+            && all.iter().filter(|f| is_source(f) || is_header(f)).any(|f| read(&from.join(f)).contains("<avr/io.h>"))
+    };
+    let found = find_target(&from, &pio);
+    let known = found.is_some();
+    let target = found.or_else(|| uses_avr().then(|| avr::TARGET.into()));
     let mut plan = Plan {
         origin: if origin.is_empty() { tr!("import.plain_code").into() } else { origin.join(", ") },
         name: project::project_name(&code)
@@ -237,7 +287,10 @@ pub fn inspect(from: &Path) -> Result<Plan, String> {
         flash_mb: ini(&pio, "board").and_then(|b| esp8266::board_flash(&b)),
         ..Default::default()
     };
-    if target.is_none() {
+    if Family::of_target(&plan.target) == Family::Avr {
+        plan.avr = Some(avr_options(&from, &pio, &plan.target));
+    }
+    if !known {
         plan.warnings.push(tr!("import.unknown_target").into());
     }
     if is_idf {
@@ -254,7 +307,11 @@ pub fn inspect(from: &Path) -> Result<Plan, String> {
         || text.iter().any(|t| t.contains("Arduino.h"))
         || all.iter().any(|f| has_ext(f, &["ino"]));
     if arduino {
-        plan.warnings.push(if plan.target == esp8266::TARGET { tr!("import.arduino_esp8266") } else { tr!("import.arduino") }.into());
+        plan.warnings.push(if plan.target == esp8266::TARGET { tr!("import.arduino_esp8266") } else if plan.avr.is_some() { tr!("avr.import_arduino") } else { tr!("import.arduino") }.into());
+    } else if plan.avr.is_some() {
+        if !text.iter().any(|t| t.contains("main(")) {
+            plan.warnings.push(tr!("avr.import_no_main").into());
+        }
     } else if !text.iter().any(|t| t.contains("app_main")) {
         plan.warnings.push(tr!("import.no_app_main").into());
     }
@@ -363,14 +420,20 @@ pub fn run(plan: &Plan, idf: &Path, parent: &Path, name: &str, target: &str) -> 
         Some(mb) => esp8266::set_flash(&dir, mb).map_err(|e| tr!("project.create_failed", error = e)),
         None => Ok(()),
     };
-    let r = copy(plan, &dir).and_then(|()| flash()).and_then(|()| project::finish(&dir, idf, name, target));
+    let r = copy(plan, &dir, Family::of_target(target)).and_then(|()| flash()).and_then(|()| project::finish(&dir, idf, name, target)).and_then(|mut p| {
+        if p.family() == Family::Avr {
+            p.avr = Some(plan.avr.clone().filter(|_| plan.target == target).unwrap_or_else(|| avr::Options::for_target(target)));
+            p.save()?;
+        }
+        Ok(p)
+    });
     if r.is_err() && !existed {
         let _ = std::fs::remove_dir_all(&dir);
     }
     r
 }
 
-fn copy(plan: &Plan, dir: &Path) -> Result<(), String> {
+fn copy(plan: &Plan, dir: &Path, family: Family) -> Result<(), String> {
     let write = |to: &Path, data: &[u8]| {
         let to = dir.join(to);
         std::fs::create_dir_all(to.parent().unwrap_or(dir))
@@ -382,7 +445,7 @@ fn copy(plan: &Plan, dir: &Path) -> Result<(), String> {
         let data = std::fs::read(&from).map_err(|e| tr!("file.read_failed", file = from.display(), error = e))?;
         write(to, &data)?;
     }
-    plan.generated.iter().try_for_each(|(to, text)| write(to, text.as_bytes()))
+    plan.generated.iter().try_for_each(|(to, text)| write(to, family.cmake(text.clone()).as_bytes()))
 }
 
 #[cfg(test)]
@@ -465,6 +528,31 @@ mod tests {
         assert!(read(&new.dir().join("CMakeLists.txt")).contains("project(fresh)"));
         assert_eq!(read(&new.dir().join("sdkconfig")), "A");
         assert_eq!(new.open_files, [PathBuf::from("main/main.c")]);
+    }
+
+    #[test]
+    fn avr_projects_are_recognized() {
+        let code = "#include <avr/io.h>\nint main(void) { return 0; }\n";
+        type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str, u32, usize);
+        let cases: [Case; 4] = [
+            (&[("platformio.ini", "[env:x]\nplatform = atmelavr\nboard = uno\n"), ("src/main.c", code)], "atmega328p", "arduino", 16_000_000, 0),
+            (&[("platformio.ini", "[env:x]\nplatform = atmelavr\nboard = ATmega8A\nboard_build.f_cpu = 8000000L\n"), ("src/main.c", code)], "atmega8a", "usbasp", 8_000_000, 0),
+            (&[("Makefile", "# atmega16\nCFLAGS = -DF_CPU=$(F_CPU)\nMCU = attiny85\nF_CPU = 8000000UL\n"), ("main.c", code)], "attiny85", "usbasp", 8_000_000, 0),
+            // The chip is not known, only its family.
+            (&[("main.c", code)], "atmega328p", "usbasp", 1_000_000, 1),
+        ];
+        for (files, target, programmer, clock, warnings) in cases {
+            let (from, to) = (tree(files), tempfile::tempdir().unwrap());
+            let plan = inspect(from.path()).unwrap();
+            assert_eq!((plan.target.as_str(), plan.warnings.len()), (target, warnings), "{:?}", plan.warnings);
+            let p = run(&plan, Path::new("/sdk"), to.path(), "a", target).unwrap();
+            let o = Project::open(p.dir()).unwrap().avr();
+            assert_eq!((o.programmer.as_str(), o.clock), (programmer, clock));
+            assert!(read(&p.dir().join("CMakeLists.txt")).contains("$ENV{AVR_SDK_PATH}"));
+            assert!(read(&p.dir().join("main/CMakeLists.txt")).contains("avr_component_register(SRCS ${SRCS}"));
+        }
+        let esp = tree(&[("platformio.ini", "[env:x]\nplatform = espressif32\n"), ("src/main.cpp", "#include <avr/io.h>\n#include <avr/pgmspace.h>\n")]);
+        assert_eq!(inspect(esp.path()).unwrap().target, "esp32");
     }
 
     #[test]

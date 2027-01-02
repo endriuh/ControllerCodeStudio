@@ -1,5 +1,6 @@
 //! New files from the “New” menu in the tree: names, extensions and initial content.
 
+use crate::idf::Family;
 use crate::{import, project, style::CodeStyle};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -89,13 +90,13 @@ pub fn create(kind: Kind, dir: &Path, name: &str, ext: &str, style: &CodeStyle) 
 }
 
 /// Creates `CMakeLists.txt`: the main one when `project` gives the project name, and in another folder a component file.
-pub fn create_cmake(dir: &Path, project: Option<&str>) -> Result<PathBuf, String> {
+pub fn create_cmake(dir: &Path, project: Option<&str>, family: Family) -> Result<PathBuf, String> {
     let path = dir.join(CMAKE);
     let text = match project {
         Some(name) => project::root_cmake(name),
         None => import::folder_cmake(dir),
     };
-    write_new(&path, &text)?;
+    write_new(&path, &family.cmake(text))?;
     Ok(path)
 }
 
@@ -140,9 +141,9 @@ mod tests {
         std::fs::write(sub.join("b.cpp"), "").unwrap();
         std::fs::write(sub.join("a.c"), "").unwrap();
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
-        let text = read(create_cmake(&sub, None).unwrap());
+        let text = read(create_cmake(&sub, None, Family::Esp32).unwrap());
         assert!(text.contains("set(SRCS\n    \"a.c\"\n    \"b.cpp\"\n)") && text.contains("INCLUDE_DIRS \".\"\n"), "{text}");
-        assert!(create_cmake(&sub, None).is_err());
-        assert!(read(create_cmake(t.path(), Some("sample")).unwrap()).contains("project(sample)"));
+        assert!(create_cmake(&sub, None, Family::Esp32).is_err());
+        assert!(read(create_cmake(t.path(), Some("sample"), Family::Esp32).unwrap()).contains("project(sample)"));
     }
 }

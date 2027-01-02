@@ -1,7 +1,7 @@
 # ControllerCodeStudio
 
-A development environment (IDE) for microcontrollers, from the **ESP32** and **ESP8266** families,<br>
-written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espressif.
+A development environment (IDE) for microcontrollers, from the **ESP32**, **ESP8266** and **AVR** families,<br>
+written in Rust and based on the official ESP-IDF and ESP8266_RTOS_SDK from Espressif, and on avr-gcc with AVRDUDE.
 
 ## Features
 
@@ -93,8 +93,8 @@ Building an AppImage for other Linux computers is described in [COMPILATION.md](
 
 ## Getting started
 
-1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places.
-2. **New project → ESP32** or **ESP8266** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
+1. **Tools → ESP32** – download a version or point to an `espressif` directory. <br>Installations in `~/.espressif` are detected automatically. <br>With a project open, the same is in **File → Settings → ESP32**. <br>For the ESP8266 (D1, D1 mini, NodeMCU) choose **ESP8266** in these places, and for the ATmega and ATtiny chips **AVR**.
+2. **New project → ESP32**, **ESP8266** or **AVR** – enter the name, the chip and the kind of project.<br> The configuration starts automatically.
 3. **Run** (F5) – builds, flashes the program and opens the monitor. <br>Ctrl+] ends the monitor.
 
 ## ESP8266: D1, D1 mini, NodeMCU
@@ -119,6 +119,32 @@ Differences from the ESP32:
 - After leaving MenuConfig a question about saving may appear also without changes.
 
 A project can be moved between the families with the **Chip** list on the toolbar: the previous `sdkconfig` stays as `sdkconfig.old`.
+
+## AVR: ATmega, ATtiny, Arduino Uno, Nano, Mega, Digispark
+
+Programs for AVR chips use the avr-gcc compiler with the avr-libc library and AVRDUDE for flashing. <br>The program installs them by itself (about 400 MB).
+
+The new project window has a list of boards, which sets the chip, its clock and the way of flashing. <br>For a chip without a board, e.g. ATmega328P, ATmega8A or ATtiny85,
+choose the last item of the list and the **Programmer** you have.
+
+| Programmer | When |
+|---|---|
+| Arduino, Arduino Mega | a board connected with a USB cable |
+| Digispark | the board is connected only after the program asks for it |
+| USBasp, USBtinyISP, AVRISP mkII, Atmel-ICE, PICkit 4, MPLAB Snap, Xplained Mini | a separate programmer connected with a USB cable |
+| Arduino as ISP, STK500 v2 | a separate programmer on a serial port |
+
+- **Clock** must be the frequency at which the chip really runs, otherwise delays and the serial port speed are wrong. <br>A new chip without a board runs at 1 MHz.
+- With a separate programmer the **Project** menu also has writing the EEPROM, reading the fuse bits and erasing the flash.
+- **Run** opens the monitor only when the chip can use a serial port that is connected.
+
+Differences from the ESP32:
+
+- There is no debugger, MenuConfig or partition table.
+- The program only reads the fuse bits. It does not change them, because a wrong value can lock the chip.
+- Arduino code has to be rewritten, because the SDK does not contain the Arduino libraries.
+- Newer chips programmed through UPDI (e.g. ATtiny1614, ATmega4809) are not supported.
+- Flashing, the monitor and the reset have been tested on an Arduino Nano. <br>Other boards and separate programmers have not been tested on real hardware yet.
 
 ## Program language
 

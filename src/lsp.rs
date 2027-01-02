@@ -176,6 +176,7 @@ fn drivers(env: &Env) -> String {
         .filter_map(|d| {
             let gcc = |n: &str| d.join(format!("{n}-gcc{}", crate::idf::EXE)).is_file();
             let found = gcc("riscv32-esp-elf")
+                || gcc("avr")
                 || ["xtensa-esp-elf", "xtensa-esp32-elf", "xtensa-esp32s2-elf", "xtensa-esp32s3-elf", "xtensa-lx106-elf"]
                     .into_iter()
                     .any(gcc);
@@ -393,7 +394,7 @@ pub fn include_dirs(project: &Path, file: &Path) -> (Vec<PathBuf>, Vec<PathBuf>)
     let root = e.arguments.first().and_then(|c| Path::new(c).parent()?.parent());
     let picolibc = e.arguments.iter().any(|a| a.contains("picolibc"));
     let system = root.into_iter().flat_map(|r| {
-        let triple = ["riscv32-esp-elf", "xtensa-lx106-elf"].into_iter().find(|t| r.join(t).is_dir()).unwrap_or("xtensa-esp-elf");
+        let triple = ["riscv32-esp-elf", "xtensa-lx106-elf", "avr"].into_iter().find(|t| r.join(t).is_dir()).unwrap_or("xtensa-esp-elf");
         [r.join("picolibc/include"), r.join(triple).join("include")]
     });
     let system: Vec<_> = system.filter(|d| d.is_dir() && (picolibc || !d.ends_with("picolibc/include"))).take(1).collect();

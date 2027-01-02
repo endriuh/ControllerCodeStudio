@@ -31,6 +31,21 @@ pub fn reset(port: &str) -> Result<(), String> {
     Err(error)
 }
 
+/// Starts the program on an Arduino board: a capacitor turns the switched-on DTR line into a short reset.
+pub fn reset_arduino(port: &str) -> Result<(), String> {
+    let run = || {
+        let mut p = serialport::new(port, 115_200).timeout(Duration::from_millis(100)).open()?;
+        p.write_data_terminal_ready(false)?;
+        p.write_request_to_send(false)?;
+        std::thread::sleep(Duration::from_millis(100));
+        p.write_data_terminal_ready(true)?;
+        p.write_request_to_send(true)?;
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(())
+    };
+    run().map_err(|e: serialport::Error| e.to_string())
+}
+
 pub(crate) fn pulse(p: &mut dyn SerialPort) -> serialport::Result<()> {
     // DTR selects the download mode, so it is off during the whole reset.
     p.write_data_terminal_ready(false)?;

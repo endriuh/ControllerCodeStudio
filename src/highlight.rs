@@ -69,7 +69,7 @@ impl Lang {
             Self::CMake => &[
                 "if", "elseif", "else", "endif", "foreach", "endforeach", "function", "endfunction",
                 "macro", "endmacro", "while", "endwhile", "return", "include", "set", "project",
-                "cmake_minimum_required", "idf_component_register",
+                "cmake_minimum_required", "idf_component_register", "avr_component_register",
             ],
             Self::Config => &[
                 "config", "menu", "endmenu", "choice", "endchoice", "bool", "int", "string", "hex",
